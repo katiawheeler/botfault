@@ -279,6 +279,38 @@ describe("builtin rules", () => {
     expect(hit.cause).toBe("code_bug");
   });
 
+  it("accepts a flake when an absolute retry path matches the relative failure", () => {
+    const hit = classify(
+      ruleContext({
+        event: "ci_failed",
+        lines: jobLog(
+          "unit",
+          "FAIL src/a.test.ts\n/home/runner/work/repo/src/a.test.ts passed on retry",
+        ),
+        changedPaths: ["src/app.ts"],
+      }),
+      [],
+    );
+    expect(hit.cause).toBe("flaky");
+    expect(hit.id).toBe("flake-rerun-green");
+  });
+
+  it("keeps an unrelated failure unresolved when another file is retried by absolute path", () => {
+    const hit = classify(
+      ruleContext({
+        event: "ci_failed",
+        lines: jobLog(
+          "unit",
+          "FAIL src/a.test.ts\nFAIL src/b.test.ts\n/home/runner/work/repo/src/a.test.ts passed on retry",
+        ),
+        changedPaths: ["src/app.ts"],
+      }),
+      [],
+    );
+    expect(hit.cause).toBe("code_bug");
+    expect(hit.id).toBe("code-assertion");
+  });
+
   it("accepts a flake when every failed file has a successful retry", () => {
     const hit = classify(
       ruleContext({
