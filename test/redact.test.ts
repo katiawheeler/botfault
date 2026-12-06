@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mentionedTestFiles, parseJobLog } from "../src/logs.js";
+import { changedTouchesTests, mentionedTestFiles, parseJobLog } from "../src/logs.js";
 import { redactText, stripAnsi } from "../src/redact.js";
 
 describe("log cleanup", () => {
@@ -81,6 +81,41 @@ describe("log cleanup", () => {
       "tests/test_widget.py",
       "tests/widget_test.py",
     ]);
+  });
+
+  it("reads test paths with supported prefixes and pytest boundaries", () => {
+    const names = (text: string) =>
+      mentionedTestFiles([{ job: "unit", step: "log", line: 1, text }]).sort();
+    expect(names("FAIL ./src/auth.test.ts")).toEqual(["src/auth.test.ts"]);
+    expect(names("FAIL .github/scripts/check.test.ts")).toEqual([".github/scripts/check.test.ts"]);
+    expect(names("FAIL /home/runner/work/repo/src/auth.test.ts")).toEqual([
+      "/home/runner/work/repo/src/auth.test.ts",
+    ]);
+    expect(names("see https://example.com/a.test.ts")).toEqual([]);
+    expect(names("FAILED test_widget.py::test_value")).toEqual(["test_widget.py"]);
+    expect(names("FAILED tests/test_a.py (helper.py:9)")).toEqual(["tests/test_a.py"]);
+    expect(names("FAILED tests/test_widget.py: expected model.py")).toEqual(["tests/test_widget.py"]);
+    expect(names("FAILED tests/test_foo.py.bak")).toEqual(["tests/test_foo.py"]);
+    expect(names("FAILED mytest_widget.py")).toEqual([]);
+    expect(names("x.test.ts/y.test.ts")).toEqual(["x.test.ts", "x.test.ts/y.test.ts"]);
+    expect(names("foo.test.ts.backup")).toEqual(["foo.test.ts"]);
+    expect(changedTouchesTests(["src/auth.test.ts"], names("FAIL ./src/auth.test.ts"))).toBe(true);
+    expect(
+      changedTouchesTests(["src/auth.test.ts"], names("FAIL /home/runner/work/repo/src/auth.test.ts")),
+    ).toBe(true);
+  });
+
+  it("scans a long run of repeated markers once", () => {
+    const text = `a${".test.a".repeat(20_000)}`;
+    const started = Date.now();
+    const names = mentionedTestFiles([{ job: "unit", step: "log", line: 1, text }]);
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(names).toEqual([text]);
+    const pytest = `${"test_a/".repeat(20_000)}test_a.py`;
+    const startedPy = Date.now();
+    const pyNames = mentionedTestFiles([{ job: "unit", step: "log", line: 1, text: pytest }]);
+    expect(Date.now() - startedPy).toBeLessThan(1000);
+    expect(pyNames).toEqual([pytest]);
   });
 
   it("keeps a missing-secret sentence readable", () => {
