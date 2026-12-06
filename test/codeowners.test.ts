@@ -42,6 +42,11 @@ describe("CODEOWNERS", () => {
     ]);
   });
 
+  it("matches nested files under a terminal double star", () => {
+    expect(matchCodeowners("* @general\n/docs/** @docs\n", ["docs/api/client.ts"]).reviewers).toEqual(["docs"]);
+    expect(matchCodeowners("* @general\n/docs/** @docs\n", ["docs/guide.md"]).reviewers).toEqual(["docs"]);
+  });
+
   it("lets an ownerless rule clear an earlier owner", () => {
     expect(matchCodeowners("* @general\n/generated/\n", ["generated/client.ts"])).toEqual({
       reviewers: [],

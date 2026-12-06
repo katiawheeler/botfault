@@ -264,7 +264,7 @@ function flakeRerunGreen(ctx: RuleContext): RuleHit | null {
   const retries = findLines(ctx.lines, /passed on retry|retry \d+ (?:succeeded|passed)|attempt \d+ passed/i, 100);
   const retry = retries[0] ?? null;
   if (!ctx.priorSuccess && !retry) return null;
-  if (!ctx.priorSuccess && separateFailureRemains(ctx.lines, retries)) return null;
+  if (!ctx.priorSuccess && separateFailureRemains(ctx.lines)) return null;
   return makeHit({
     id: "flake-rerun-green",
     cause: "flaky",
@@ -645,21 +645,37 @@ function findNonAssertion(lines: readonly LogLine[], pattern: RegExp): LogLine |
   return null;
 }
 
-function separateFailureRemains(lines: readonly LogLine[], retries: readonly LogLine[]): boolean {
-  const failing = new Set<string>();
+function separateFailureRemains(lines: readonly LogLine[]): boolean {
+  const unresolved = new Map<string, Set<string>>();
   for (const line of lines) {
-    if (!isAssertionText(line.text) && !/\bFAIL(?:ED)?\b/.test(line.text)) continue;
-    for (const file of mentionedTestFiles([line])) failing.add(file);
+    const context = `${line.job}\0${line.step}`;
+    const files = mentionedTestFiles([line]);
+    if (isFailureLine(line.text)) {
+      const open = unresolved.get(context) ?? new Set<string>();
+      for (const file of files) open.add(file);
+      unresolved.set(context, open);
+    }
+    if (!isRetryLine(line.text)) continue;
+    const open = unresolved.get(context);
+    if (!open) continue;
+    if (files.length === 0) {
+      if (open.size === 1) open.clear();
+      continue;
+    }
+    for (const file of files) open.delete(file);
   }
-  const recovered = new Set<string>();
-  for (const retry of retries) {
-    for (const file of mentionedTestFiles([retry])) recovered.add(file);
-  }
-  if (recovered.size === 0) return failing.size > 1;
-  for (const file of failing) {
-    if (!recovered.has(file)) return true;
+  for (const open of unresolved.values()) {
+    if (open.size > 0) return true;
   }
   return false;
+}
+
+function isFailureLine(text: string): boolean {
+  return isAssertionText(text) || /\bFAIL(?:ED)?\b/.test(text);
+}
+
+function isRetryLine(text: string): boolean {
+  return /passed on retry|retry \d+ (?:succeeded|passed)|attempt \d+ passed/i.test(text);
 }
 
 function isAssertionText(text: string): boolean {

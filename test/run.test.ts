@@ -257,6 +257,28 @@ describe("run", () => {
     expect(result.records[0]?.history.reruns_used).toBe(1);
   });
 
+  it("keeps the higher rerun count when an older user sticky is still present", async () => {
+    const github = prepare(fixture("npm-econnreset.log"));
+    github.viewerIdentity = { login: "katiawheeler", type: "User" };
+    github.comments.set(412, [
+      {
+        id: 7,
+        userLogin: "katiawheeler",
+        userType: "User",
+        body: '<!-- botfault:sticky -->\n<!-- botfault:history {"attempt":1,"reruns":0,"handbacks":0,"rerun_run_ids":[]} -->\n',
+      },
+      {
+        id: 8,
+        userLogin: "github-actions[bot]",
+        userType: "Bot",
+        body: '<!-- botfault:history {"attempt":2,"reruns":1,"handbacks":0,"rerun_run_ids":[1234567890]} -->\n<!-- botfault:sticky -->\n',
+      },
+    ]);
+    const result = await triage(github);
+    expect(github.reruns).toEqual([]);
+    expect(result.records[0]?.history.reruns_used).toBe(1);
+  });
+
   it("ignores a human sticky comment that the token did not write", async () => {
     const github = prepare(fixture("npm-econnreset.log"));
     github.viewerIdentity = { login: "katiawheeler", type: "User" };

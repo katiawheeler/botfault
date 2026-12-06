@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseJobLog } from "../src/logs.js";
+import { mentionedTestFiles, parseJobLog } from "../src/logs.js";
 import { redactText, stripAnsi } from "../src/redact.js";
 
 describe("log cleanup", () => {
@@ -62,6 +62,25 @@ describe("log cleanup", () => {
     expect(JSON.stringify(lines)).not.toContain(secret.slice(-12));
     expect(lines[0]?.text).toContain("boom");
     expect(lines[0]?.line).toBe(2);
+  });
+
+  it("finds test filenames without scanning a long line repeatedly", () => {
+    const started = Date.now();
+    const names = mentionedTestFiles([
+      {
+        job: "unit",
+        step: "log",
+        line: 1,
+        text: `${"a".repeat(32_000)} FAIL src/auth.test.ts tests/test_widget.py tests/widget_test.py pkg/foo_test.go`,
+      },
+    ]);
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect([...names].sort()).toEqual([
+      "pkg/foo_test.go",
+      "src/auth.test.ts",
+      "tests/test_widget.py",
+      "tests/widget_test.py",
+    ]);
   });
 
   it("keeps a missing-secret sentence readable", () => {

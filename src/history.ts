@@ -1,6 +1,6 @@
 import type { History } from "./types.js";
 import { emptyHistory } from "./types.js";
-import { trustedStickyComment } from "./people.js";
+import { isTrustedStickyAuthor, STICKY_MARKER } from "./people.js";
 
 const HISTORY_PREFIX = "<!-- botfault:history ";
 
@@ -42,8 +42,25 @@ export function historyFromComments(
   comments: readonly { userLogin: string; userType: string; body: string }[],
   writer: { login: string; type: string } | null = null,
 ): History {
-  const sticky = trustedStickyComment(comments, writer);
-  return sticky ? parseHistory(sticky.body) : emptyHistory();
+  let merged = emptyHistory();
+  let found = false;
+  for (const comment of comments) {
+    if (!comment.body.includes(STICKY_MARKER)) continue;
+    if (!isTrustedStickyAuthor(comment.userLogin, comment.userType, writer)) continue;
+    found = true;
+    merged = mergeHistory(merged, parseHistory(comment.body));
+  }
+  return found ? merged : emptyHistory();
+}
+
+function mergeHistory(left: History, right: History): History {
+  const ids = new Set<number>([...left.rerun_run_ids, ...right.rerun_run_ids]);
+  return {
+    attempt: Math.max(left.attempt, right.attempt),
+    reruns: Math.max(left.reruns, right.reruns),
+    handbacks: Math.max(left.handbacks, right.handbacks),
+    rerun_run_ids: [...ids],
+  };
 }
 
 function nonNegative(value: unknown): number {

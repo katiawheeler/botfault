@@ -73,7 +73,8 @@ function globToRegExp(pattern: string): string {
       continue;
     }
     if (pattern.startsWith("**", i)) {
-      out += "[^/]*[^/]*";
+      const terminal = i + 2 === pattern.length && (i === 0 || pattern[i - 1] === "/");
+      out += terminal ? ".*" : "[^/]*[^/]*";
       i += 1;
       continue;
     }

@@ -276,6 +276,36 @@ describe("builtin rules", () => {
     expect(hit.id).toBe("flake-rerun-green");
   });
 
+  it("rejects a flake when a file fails again after its retry", () => {
+    const hit = classify(
+      ruleContext({
+        event: "ci_failed",
+        lines: jobLog(
+          "unit",
+          "FAIL src/a.test.ts\nsrc/a.test.ts passed on retry\nsrc/b.test.ts passed on retry\nFAIL src/b.test.ts",
+        ),
+        changedPaths: ["src/app.ts"],
+      }),
+      [],
+    );
+    expect(hit.cause).not.toBe("flaky");
+  });
+
+  it("does not let a retry in one job clear a failure in another", () => {
+    const hit = classify(
+      ruleContext({
+        event: "ci_failed",
+        lines: [
+          ...jobLog("linux", "FAIL src/a.test.ts\nsrc/a.test.ts passed on retry\nFAIL src/b.test.ts"),
+          ...jobLog("windows", "src/b.test.ts passed on retry"),
+        ],
+        changedPaths: ["src/app.ts"],
+      }),
+      [],
+    );
+    expect(hit.cause).not.toBe("flaky");
+  });
+
   it("rejects a flake when one failed file has no successful retry", () => {
     const hit = classify(
       ruleContext({

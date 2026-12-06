@@ -163972,17 +163972,75 @@ function countNewlines(text) {
 }
 function mentionedTestFiles(lines) {
     const found = new Set();
-    const pattern = /((?:[\w.-]+\/)*[\w.-]+\.(?:test|spec)\.[A-Za-z0-9]+|(?:[\w.-]+\/)*test_[\w.-]+\.py|(?:[\w.-]+\/)*[\w.-]+_test\.py|(?:[\w.-]+\/)*[\w.-]+_test\.go)/gi;
-    for (const line of lines) {
-        pattern.lastIndex = 0;
-        let match;
-        while ((match = pattern.exec(line.text)) !== null) {
-            const path = match[1];
-            if (path)
-                found.add(path);
-        }
-    }
+    for (const line of lines)
+        collectTestFiles(line.text, found);
     return [...found];
+}
+function collectTestFiles(text, found) {
+    const folded = text.toLowerCase();
+    scanSuffix(text, folded, ".test.", true, found);
+    scanSuffix(text, folded, ".spec.", true, found);
+    scanSuffix(text, folded, "_test.py", false, found);
+    scanSuffix(text, folded, "_test.go", false, found);
+    let from = 0;
+    while (from < folded.length) {
+        const at = folded.indexOf("test_", from);
+        if (at < 0)
+            break;
+        from = at + 5;
+        if (at > 0 && text[at - 1] !== "/")
+            continue;
+        const slash = text.indexOf("/", at);
+        const segmentEnd = slash < 0 ? text.length : slash;
+        const py = folded.lastIndexOf(".py", segmentEnd - 1);
+        if (py < at + 5 || py + 3 > segmentEnd)
+            continue;
+        logs_addPath(text, pathStart(text, at), py + 3, found);
+    }
+}
+function scanSuffix(text, folded, marker, extension, found) {
+    let from = 0;
+    while (from < folded.length) {
+        const at = folded.indexOf(marker, from);
+        if (at < 0)
+            break;
+        from = at + marker.length;
+        if (at === 0 || !isNameChar(text[at - 1] ?? ""))
+            continue;
+        let end = at + marker.length;
+        if (extension) {
+            const extStart = end;
+            while (end < text.length && isAlnum(text[end] ?? ""))
+                end += 1;
+            if (end === extStart)
+                continue;
+        }
+        logs_addPath(text, pathStart(text, at), end, found);
+    }
+}
+function logs_addPath(text, start, end, found) {
+    if (end <= start)
+        return;
+    const path = text.slice(start, end);
+    if (!path || path.startsWith("/") || path.startsWith(".") || path.includes("//"))
+        return;
+    found.add(path);
+}
+function pathStart(text, index) {
+    let start = index;
+    while (start > 0 && isPathChar(text[start - 1] ?? ""))
+        start -= 1;
+    return start;
+}
+function isPathChar(char) {
+    return isNameChar(char) || char === "/";
+}
+function isNameChar(char) {
+    return isAlnum(char) || char === "_" || char === "." || char === "-";
+}
+function isAlnum(char) {
+    const code = char.charCodeAt(0);
+    return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
 }
 function changedTouchesTests(changed, tests) {
     for (const changedPath of changed) {
@@ -164188,7 +164246,7 @@ function flakeRerunGreen(ctx) {
     const retry = retries[0] ?? null;
     if (!ctx.priorSuccess && !retry)
         return null;
-    if (!ctx.priorSuccess && separateFailureRemains(ctx.lines, retries))
+    if (!ctx.priorSuccess && separateFailureRemains(ctx.lines))
         return null;
     return makeHit({
         id: "flake-rerun-green",
@@ -164545,26 +164603,41 @@ function findNonAssertion(lines, pattern) {
     }
     return null;
 }
-function separateFailureRemains(lines, retries) {
-    const failing = new Set();
+function separateFailureRemains(lines) {
+    const unresolved = new Map();
     for (const line of lines) {
-        if (!isAssertionText(line.text) && !/\bFAIL(?:ED)?\b/.test(line.text))
+        const context = `${line.job}\0${line.step}`;
+        const files = mentionedTestFiles([line]);
+        if (isFailureLine(line.text)) {
+            const open = unresolved.get(context) ?? new Set();
+            for (const file of files)
+                open.add(file);
+            unresolved.set(context, open);
+        }
+        if (!isRetryLine(line.text))
             continue;
-        for (const file of mentionedTestFiles([line]))
-            failing.add(file);
+        const open = unresolved.get(context);
+        if (!open)
+            continue;
+        if (files.length === 0) {
+            if (open.size === 1)
+                open.clear();
+            continue;
+        }
+        for (const file of files)
+            open.delete(file);
     }
-    const recovered = new Set();
-    for (const retry of retries) {
-        for (const file of mentionedTestFiles([retry]))
-            recovered.add(file);
-    }
-    if (recovered.size === 0)
-        return failing.size > 1;
-    for (const file of failing) {
-        if (!recovered.has(file))
+    for (const open of unresolved.values()) {
+        if (open.size > 0)
             return true;
     }
     return false;
+}
+function isFailureLine(text) {
+    return isAssertionText(text) || /\bFAIL(?:ED)?\b/.test(text);
+}
+function isRetryLine(text) {
+    return /passed on retry|retry \d+ (?:succeeded|passed)|attempt \d+ passed/i.test(text);
 }
 function isAssertionText(text) {
     return /AssertionError|Expected\b.+\breceived\b|assert(?:ion)? failed|toBe\(|toEqual\(/i.test(text);
@@ -165217,7 +165290,8 @@ function globToRegExp(pattern) {
             continue;
         }
         if (pattern.startsWith("**", i)) {
-            out += "[^/]*[^/]*";
+            const terminal = i + 2 === pattern.length && (i === 0 || pattern[i - 1] === "/");
+            out += terminal ? ".*" : "[^/]*[^/]*";
             i += 1;
             continue;
         }
@@ -165274,8 +165348,26 @@ function parseHistory(body) {
     }
 }
 function historyFromComments(comments, writer = null) {
-    const sticky = trustedStickyComment(comments, writer);
-    return sticky ? parseHistory(sticky.body) : emptyHistory();
+    let merged = emptyHistory();
+    let found = false;
+    for (const comment of comments) {
+        if (!comment.body.includes(STICKY_MARKER))
+            continue;
+        if (!isTrustedStickyAuthor(comment.userLogin, comment.userType, writer))
+            continue;
+        found = true;
+        merged = mergeHistory(merged, parseHistory(comment.body));
+    }
+    return found ? merged : emptyHistory();
+}
+function mergeHistory(left, right) {
+    const ids = new Set([...left.rerun_run_ids, ...right.rerun_run_ids]);
+    return {
+        attempt: Math.max(left.attempt, right.attempt),
+        reruns: Math.max(left.reruns, right.reruns),
+        handbacks: Math.max(left.handbacks, right.handbacks),
+        rerun_run_ids: [...ids],
+    };
 }
 function nonNegative(value) {
     return typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;

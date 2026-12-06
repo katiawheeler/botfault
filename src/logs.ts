@@ -115,17 +115,71 @@ function countNewlines(text: string): number {
 
 export function mentionedTestFiles(lines: readonly LogLine[]): string[] {
   const found = new Set<string>();
-  const pattern =
-    /((?:[\w.-]+\/)*[\w.-]+\.(?:test|spec)\.[A-Za-z0-9]+|(?:[\w.-]+\/)*test_[\w.-]+\.py|(?:[\w.-]+\/)*[\w.-]+_test\.py|(?:[\w.-]+\/)*[\w.-]+_test\.go)/gi;
-  for (const line of lines) {
-    pattern.lastIndex = 0;
-    let match: RegExpExecArray | null;
-    while ((match = pattern.exec(line.text)) !== null) {
-      const path = match[1];
-      if (path) found.add(path);
-    }
-  }
+  for (const line of lines) collectTestFiles(line.text, found);
   return [...found];
+}
+
+function collectTestFiles(text: string, found: Set<string>): void {
+  const folded = text.toLowerCase();
+  scanSuffix(text, folded, ".test.", true, found);
+  scanSuffix(text, folded, ".spec.", true, found);
+  scanSuffix(text, folded, "_test.py", false, found);
+  scanSuffix(text, folded, "_test.go", false, found);
+  let from = 0;
+  while (from < folded.length) {
+    const at = folded.indexOf("test_", from);
+    if (at < 0) break;
+    from = at + 5;
+    if (at > 0 && text[at - 1] !== "/") continue;
+    const slash = text.indexOf("/", at);
+    const segmentEnd = slash < 0 ? text.length : slash;
+    const py = folded.lastIndexOf(".py", segmentEnd - 1);
+    if (py < at + 5 || py + 3 > segmentEnd) continue;
+    addPath(text, pathStart(text, at), py + 3, found);
+  }
+}
+
+function scanSuffix(text: string, folded: string, marker: string, extension: boolean, found: Set<string>): void {
+  let from = 0;
+  while (from < folded.length) {
+    const at = folded.indexOf(marker, from);
+    if (at < 0) break;
+    from = at + marker.length;
+    if (at === 0 || !isNameChar(text[at - 1] ?? "")) continue;
+    let end = at + marker.length;
+    if (extension) {
+      const extStart = end;
+      while (end < text.length && isAlnum(text[end] ?? "")) end += 1;
+      if (end === extStart) continue;
+    }
+    addPath(text, pathStart(text, at), end, found);
+  }
+}
+
+function addPath(text: string, start: number, end: number, found: Set<string>): void {
+  if (end <= start) return;
+  const path = text.slice(start, end);
+  if (!path || path.startsWith("/") || path.startsWith(".") || path.includes("//")) return;
+  found.add(path);
+}
+
+function pathStart(text: string, index: number): number {
+  let start = index;
+  while (start > 0 && isPathChar(text[start - 1] ?? "")) start -= 1;
+  return start;
+}
+
+function isPathChar(char: string): boolean {
+  return isNameChar(char) || char === "/";
+}
+
+function isNameChar(char: string): boolean {
+  return isAlnum(char) || char === "_" || char === "." || char === "-";
+}
+
+function isAlnum(char: string): boolean {
+  const code = char.charCodeAt(0);
+  return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
 }
 
 export function changedTouchesTests(changed: readonly string[], tests: readonly string[]): boolean {
