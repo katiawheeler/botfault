@@ -20,9 +20,9 @@ export function parseJobLog(job: string, raw: string): LogLine[] {
   let source = raw;
   let number = 0;
   if (raw.length > TAIL_CHARS) {
-    const tailStart = raw.length - TAIL_CHARS;
-    source = raw.slice(tailStart);
-    number = raw.slice(0, tailStart).split(/\n/).length - 1;
+    const tail = logTail(raw, TAIL_CHARS);
+    source = tail.source;
+    number = tail.lineOffset;
   }
   const rows = source.split(/\r?\n/);
   const lines: LogLine[] = [];
@@ -93,6 +93,24 @@ export function capLines(lines: readonly LogLine[], maxChars: number, contextLin
   }
   selected.reverse();
   return selected;
+}
+
+function logTail(raw: string, tailChars: number): { source: string; lineOffset: number } {
+  let start = raw.length - tailChars;
+  if (start > 0 && raw[start - 1] !== "\n") {
+    const newline = raw.indexOf("\n", start);
+    if (newline < 0 || newline >= raw.length - 1) return { source: "", lineOffset: countNewlines(raw) };
+    start = newline + 1;
+  }
+  return { source: raw.slice(start), lineOffset: countNewlines(raw.slice(0, start)) };
+}
+
+function countNewlines(text: string): number {
+  let count = 0;
+  for (let index = 0; index < text.length; index += 1) {
+    if (text[index] === "\n") count += 1;
+  }
+  return count;
 }
 
 export function mentionedTestFiles(lines: readonly LogLine[]): string[] {

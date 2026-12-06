@@ -1,6 +1,6 @@
 import type { History } from "./types.js";
 import { emptyHistory } from "./types.js";
-import { isBot, STICKY_MARKER } from "./people.js";
+import { trustedStickyComment } from "./people.js";
 
 const HISTORY_PREFIX = "<!-- botfault:history ";
 
@@ -40,12 +40,10 @@ export function parseHistory(body: string | null | undefined): History {
 
 export function historyFromComments(
   comments: readonly { userLogin: string; userType: string; body: string }[],
+  writer: { login: string; type: string } | null = null,
 ): History {
-  for (const comment of comments) {
-    if (!isBot(comment.userLogin, comment.userType)) continue;
-    if (comment.body.includes(STICKY_MARKER)) return parseHistory(comment.body);
-  }
-  return emptyHistory();
+  const sticky = trustedStickyComment(comments, writer);
+  return sticky ? parseHistory(sticky.body) : emptyHistory();
 }
 
 function nonNegative(value: unknown): number {

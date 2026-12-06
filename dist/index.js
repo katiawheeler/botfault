@@ -150189,6 +150189,27 @@ function isBot(login, type) {
         return true;
     return /\[bot\]$/i.test(login);
 }
+function isTrustedStickyAuthor(login, type, writer) {
+    if (isBot(login, type))
+        return true;
+    if (!writer?.login)
+        return false;
+    return login.toLowerCase() === writer.login.toLowerCase();
+}
+function trustedStickyComment(comments, writer) {
+    let botComment;
+    for (const comment of comments) {
+        if (!comment.body.includes(STICKY_MARKER))
+            continue;
+        if (!isTrustedStickyAuthor(comment.userLogin, comment.userType, writer))
+            continue;
+        if (writer?.login && comment.userLogin.toLowerCase() === writer.login.toLowerCase())
+            return comment;
+        if (!botComment)
+            botComment = comment;
+    }
+    return botComment;
+}
 function isOurComment(body) {
     return body.includes(STICKY_MARKER);
 }
@@ -150200,6 +150221,7 @@ class ActionGitHub {
     owner;
     name;
     branch = null;
+    actor;
     constructor(octokit, owner, name) {
         this.octokit = octokit;
         this.owner = owner;
@@ -150207,6 +150229,18 @@ class ActionGitHub {
     }
     repo() {
         return { owner: this.owner, repo: this.name };
+    }
+    async viewer() {
+        if (this.actor !== undefined)
+            return this.actor;
+        try {
+            const response = await this.octokit.rest.users.getAuthenticated();
+            this.actor = { login: response.data.login, type: response.data.type ?? "User" };
+        }
+        catch {
+            this.actor = null;
+        }
+        return this.actor;
     }
     async defaultBranch() {
         if (this.branch)
@@ -150429,7 +150463,7 @@ class ActionGitHub {
     }
     async createOrUpdateComment(number, body) {
         const listing = await this.listIssueComments(number);
-        const existing = trustedSticky(listing.comments);
+        const existing = trustedStickyComment(listing.comments, await this.viewer());
         if (!existing && !listing.complete) {
             throw new Error("comment history is incomplete, so a new sticky comment was not created");
         }
@@ -150495,9 +150529,6 @@ class ActionGitHub {
         return { items, complete: false };
     }
 }
-function trustedSticky(comments) {
-    return comments.find((comment) => isBot(comment.userLogin, comment.userType) && comment.body.includes(STICKY_MARKER));
-}
 function statusOf(error) {
     if (typeof error === "object" && error && "status" in error) {
         const status = error.status;
@@ -150535,7 +150566,7 @@ const SECRET_PATTERNS = [
     /xox[baprs]-[A-Za-z0-9-]{10,}/g,
     /AKIA[0-9A-Z]{16}/g,
     /npm_[A-Za-z0-9]{20,}/g,
-    /(?:authorization\s*:\s*)\S+(?:\s+\S+)*/gi,
+    /authorization\s*:\s*(?:basic|bearer)\s+\S+/gi,
     /Bearer\s+\S+/gi,
     /(["'])?(api[_-]?key|token|secret|password|authorization)\1\s*[:=]\s*["'][^"'\n]*["']/gi,
     /(api[_-]?key|token|secret|password|authorization)\s*[:=]\s*\S+/gi,
@@ -150544,6 +150575,7 @@ const ESC = String.fromCharCode(0x1b);
 const BEL = String.fromCharCode(0x07);
 function stripAnsi(input) {
     const kept = [];
+    let unterminatedUntil = -1;
     for (let index = 0; index < input.length; index += 1) {
         if (input[index] !== ESC) {
             kept.push(input[index] ?? "");
@@ -150558,11 +150590,16 @@ function stripAnsi(input) {
             }
         }
         else if (next === "]") {
-            const end = oscEnd(input, index + 2);
-            if (end > index) {
-                index = end;
+            if (index < unterminatedUntil) {
+                kept.push(ESC);
                 continue;
             }
+            const found = oscEnd(input, index + 2);
+            if (found.end > index) {
+                index = found.end;
+                continue;
+            }
+            unterminatedUntil = found.next;
         }
         kept.push(ESC);
     }
@@ -150581,13 +150618,13 @@ function oscEnd(input, start) {
     for (let index = start; index < input.length; index += 1) {
         const code = input.charCodeAt(index);
         if (code === BEL.charCodeAt(0))
-            return index;
+            return { end: index, next: index + 1 };
         if (code === 0x1b && input[index + 1] === "\\")
-            return index + 1;
+            return { end: index + 1, next: index + 2 };
         if (code === 0x0a || code === 0x0d)
-            return -1;
+            return { end: -1, next: index };
     }
-    return -1;
+    return { end: -1, next: input.length };
 }
 function redactText(input) {
     let text = input;
@@ -163836,9 +163873,9 @@ function parseJobLog(job, raw) {
     let source = raw;
     let number = 0;
     if (raw.length > TAIL_CHARS) {
-        const tailStart = raw.length - TAIL_CHARS;
-        source = raw.slice(tailStart);
-        number = raw.slice(0, tailStart).split(/\n/).length - 1;
+        const tail = logTail(raw, TAIL_CHARS);
+        source = tail.source;
+        number = tail.lineOffset;
     }
     const rows = source.split(/\r?\n/);
     const lines = [];
@@ -163915,6 +163952,24 @@ function capLines(lines, maxChars, contextLines) {
     selected.reverse();
     return selected;
 }
+function logTail(raw, tailChars) {
+    let start = raw.length - tailChars;
+    if (start > 0 && raw[start - 1] !== "\n") {
+        const newline = raw.indexOf("\n", start);
+        if (newline < 0 || newline >= raw.length - 1)
+            return { source: "", lineOffset: countNewlines(raw) };
+        start = newline + 1;
+    }
+    return { source: raw.slice(start), lineOffset: countNewlines(raw.slice(0, start)) };
+}
+function countNewlines(text) {
+    let count = 0;
+    for (let index = 0; index < text.length; index += 1) {
+        if (text[index] === "\n")
+            count += 1;
+    }
+    return count;
+}
 function mentionedTestFiles(lines) {
     const found = new Set();
     const pattern = /((?:[\w.-]+\/)*[\w.-]+\.(?:test|spec)\.[A-Za-z0-9]+|(?:[\w.-]+\/)*test_[\w.-]+\.py|(?:[\w.-]+\/)*[\w.-]+_test\.py|(?:[\w.-]+\/)*[\w.-]+_test\.go)/gi;
@@ -163960,7 +164015,7 @@ function classify(ctx, custom) {
 function applyFlakyGuard(hit, ctx) {
     if (hit.cause !== "flaky")
         return hit;
-    const tests = mentionedTestFiles(ctx.lines);
+    const tests = ctx.testFiles ?? mentionedTestFiles(ctx.lines);
     if (!changedTouchesTests(ctx.changedPaths, tests))
         return hit;
     return {
@@ -164129,10 +164184,11 @@ function closedAbandonedQuiet(ctx) {
 function flakeRerunGreen(ctx) {
     if (ctx.event !== "ci_failed")
         return null;
-    const retry = findLine(ctx.lines, /passed on retry|retry \d+ (?:succeeded|passed)|attempt \d+ passed/i);
+    const retries = findLines(ctx.lines, /passed on retry|retry \d+ (?:succeeded|passed)|attempt \d+ passed/i, 100);
+    const retry = retries[0] ?? null;
     if (!ctx.priorSuccess && !retry)
         return null;
-    if (!ctx.priorSuccess && retry && separateFailureRemains(ctx.lines, retry))
+    if (!ctx.priorSuccess && separateFailureRemains(ctx.lines, retries))
         return null;
     return makeHit({
         id: "flake-rerun-green",
@@ -164467,7 +164523,14 @@ function makeHit(input) {
 }
 function findNonAssertion(lines, pattern) {
     let assertionWindow = 0;
+    let job = "";
+    let step = "";
     for (const line of lines) {
+        if (line.job !== job || line.step !== step) {
+            assertionWindow = 0;
+            job = line.job;
+            step = line.step;
+        }
         if (isAssertionText(line.text)) {
             assertionWindow = 6;
             continue;
@@ -164482,7 +164545,7 @@ function findNonAssertion(lines, pattern) {
     }
     return null;
 }
-function separateFailureRemains(lines, retry) {
+function separateFailureRemains(lines, retries) {
     const failing = new Set();
     for (const line of lines) {
         if (!isAssertionText(line.text) && !/\bFAIL(?:ED)?\b/.test(line.text))
@@ -164490,7 +164553,11 @@ function separateFailureRemains(lines, retry) {
         for (const file of mentionedTestFiles([line]))
             failing.add(file);
     }
-    const recovered = new Set(mentionedTestFiles([retry]));
+    const recovered = new Set();
+    for (const retry of retries) {
+        for (const file of mentionedTestFiles([retry]))
+            recovered.add(file);
+    }
     if (recovered.size === 0)
         return failing.size > 1;
     for (const file of failing) {
@@ -165144,13 +165211,13 @@ function codeownersMatch(pattern, path) {
 function globToRegExp(pattern) {
     let out = "";
     for (let i = 0; i < pattern.length; i += 1) {
-        if (pattern.startsWith("**/", i)) {
+        if (pattern.startsWith("**/", i) && (i === 0 || pattern[i - 1] === "/")) {
             out += "(?:.*/)?";
             i += 2;
             continue;
         }
         if (pattern.startsWith("**", i)) {
-            out += ".*";
+            out += "[^/]*[^/]*";
             i += 1;
             continue;
         }
@@ -165206,14 +165273,9 @@ function parseHistory(body) {
         return emptyHistory();
     }
 }
-function historyFromComments(comments) {
-    for (const comment of comments) {
-        if (!isBot(comment.userLogin, comment.userType))
-            continue;
-        if (comment.body.includes(STICKY_MARKER))
-            return parseHistory(comment.body);
-    }
-    return emptyHistory();
+function historyFromComments(comments, writer = null) {
+    const sticky = trustedStickyComment(comments, writer);
+    return sticky ? parseHistory(sticky.body) : emptyHistory();
 }
 function nonNegative(value) {
     return typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
@@ -165658,7 +165720,8 @@ async function triagePullRequest(input) {
     const issueComments = commentListing.comments;
     const headSha = event.headSha ?? pr.headSha;
     let headMoved = Boolean(event.headSha && pr.headSha && event.headSha !== pr.headSha);
-    const lines = await collectFailedLogs(options, config, event, input.warn);
+    const collected = await collectFailedLogs(options, config, event, input.warn);
+    const lines = collected.lines;
     const priorSuccess = await sameShaSucceeded(options, event, headSha);
     const checks = event.kind === "ci_failed" && headSha ? await safeChecks(options, headSha, input.warn) : [];
     const ctx = {
@@ -165673,6 +165736,7 @@ async function triagePullRequest(input) {
         priorSuccess,
         checks,
         largeChangeFiles: config.scope.large_change_files,
+        testFiles: collected.testFiles,
     };
     const hit = classify(ctx, config.classify.customRules);
     const llm = headMoved
@@ -165694,9 +165758,11 @@ async function triagePullRequest(input) {
     catch (error) {
         input.warn(`Could not refresh the pull request head: ${publicError(error)}`);
     }
-    const trustedSticky = issueComments.some((comment) => isBot(comment.userLogin, comment.userType) && comment.body.includes(STICKY_MARKER));
-    const prior = commentListing.complete || trustedSticky ? historyFromComments(issueComments) : blockedHistory();
-    if (!commentListing.complete && !trustedSticky) {
+    const writer = await options.github.viewer();
+    const trustedSticky = trustedStickyComment(issueComments, writer);
+    const historyBlocked = !commentListing.complete && !trustedSticky;
+    const prior = historyBlocked ? blockedHistory() : historyFromComments(issueComments, writer);
+    if (historyBlocked) {
         input.warn("Comment history was incomplete, so reruns and hand-backs were skipped.");
     }
     const budget = await readBudget(options, config, input.now, input.warn);
@@ -165779,7 +165845,7 @@ async function triagePullRequest(input) {
         Math.min(config.handback.max_per_pr, config.budget.max_handbacks_per_pr);
     const rerunMax = policy?.limits?.max_reruns_per_pr ?? config.budget.max_reruns_per_pr;
     const mention = mentionFor(agent.name, config.handback.mentions);
-    if (willComment) {
+    if (willComment && !historyBlocked) {
         const body = limitComment(renderSticky({
             history: stored,
             dryRun: options.dryRun,
@@ -165883,22 +165949,26 @@ function asReview(review) {
 }
 async function collectFailedLogs(options, config, event, warn) {
     if (event.kind !== "ci_failed" || !event.runId)
-        return [];
+        return { lines: [], testFiles: [] };
     const jobs = await options.github.listJobs(event.runId);
     const failed = jobs.filter((job) => job.conclusion === "failure" || job.conclusion === "timed_out");
     const lines = [];
+    const testFiles = new Set();
     for (const job of failed) {
+        let parsed;
         try {
-            const text = await options.github.downloadJobLogs(job.id);
-            lines.push(...capLines(parseJobLog(job.name, text), config.logs.max_chars, config.logs.context_lines));
+            parsed = parseJobLog(job.name, await options.github.downloadJobLogs(job.id));
         }
         catch (error) {
             warn(`Could not download logs for ${job.name}: ${publicError(error)}`);
             const fallback = job.steps.map((step) => `${step.name} ${step.conclusion ?? ""}`).join("\n");
-            lines.push(...capLines(parseJobLog(job.name, fallback), config.logs.max_chars, config.logs.context_lines));
+            parsed = parseJobLog(job.name, fallback);
         }
+        for (const file of mentionedTestFiles(parsed))
+            testFiles.add(file);
+        lines.push(...capLines(parsed, config.logs.max_chars, config.logs.context_lines));
     }
-    return lines;
+    return { lines, testFiles: [...testFiles] };
 }
 async function sameShaSucceeded(options, event, headSha) {
     if (event.kind !== "ci_failed" || !headSha)

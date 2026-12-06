@@ -37,6 +37,7 @@ export interface RuleContext {
   priorSuccess: boolean;
   checks: CheckSignal[];
   largeChangeFiles: number;
+  testFiles?: readonly string[];
 }
 
 export interface RuleHit {
@@ -80,7 +81,7 @@ export function classify(ctx: RuleContext, custom: readonly CompiledCustomRule[]
 
 export function applyFlakyGuard(hit: RuleHit, ctx: RuleContext): RuleHit {
   if (hit.cause !== "flaky") return hit;
-  const tests = mentionedTestFiles(ctx.lines);
+  const tests = ctx.testFiles ?? mentionedTestFiles(ctx.lines);
   if (!changedTouchesTests(ctx.changedPaths, tests)) return hit;
   return {
     id: "guard-flake-changed-test",
@@ -260,9 +261,10 @@ function closedAbandonedQuiet(ctx: RuleContext): RuleHit | null {
 
 function flakeRerunGreen(ctx: RuleContext): RuleHit | null {
   if (ctx.event !== "ci_failed") return null;
-  const retry = findLine(ctx.lines, /passed on retry|retry \d+ (?:succeeded|passed)|attempt \d+ passed/i);
+  const retries = findLines(ctx.lines, /passed on retry|retry \d+ (?:succeeded|passed)|attempt \d+ passed/i, 100);
+  const retry = retries[0] ?? null;
   if (!ctx.priorSuccess && !retry) return null;
-  if (!ctx.priorSuccess && retry && separateFailureRemains(ctx.lines, retry)) return null;
+  if (!ctx.priorSuccess && separateFailureRemains(ctx.lines, retries)) return null;
   return makeHit({
     id: "flake-rerun-green",
     cause: "flaky",
@@ -621,7 +623,14 @@ function makeHit(input: {
 
 function findNonAssertion(lines: readonly LogLine[], pattern: RegExp): LogLine | null {
   let assertionWindow = 0;
+  let job = "";
+  let step = "";
   for (const line of lines) {
+    if (line.job !== job || line.step !== step) {
+      assertionWindow = 0;
+      job = line.job;
+      step = line.step;
+    }
     if (isAssertionText(line.text)) {
       assertionWindow = 6;
       continue;
@@ -636,13 +645,16 @@ function findNonAssertion(lines: readonly LogLine[], pattern: RegExp): LogLine |
   return null;
 }
 
-function separateFailureRemains(lines: readonly LogLine[], retry: LogLine): boolean {
+function separateFailureRemains(lines: readonly LogLine[], retries: readonly LogLine[]): boolean {
   const failing = new Set<string>();
   for (const line of lines) {
     if (!isAssertionText(line.text) && !/\bFAIL(?:ED)?\b/.test(line.text)) continue;
     for (const file of mentionedTestFiles([line])) failing.add(file);
   }
-  const recovered = new Set(mentionedTestFiles([retry]));
+  const recovered = new Set<string>();
+  for (const retry of retries) {
+    for (const file of mentionedTestFiles([retry])) recovered.add(file);
+  }
   if (recovered.size === 0) return failing.size > 1;
   for (const file of failing) {
     if (!recovered.has(file)) return true;

@@ -33,6 +33,15 @@ describe("CODEOWNERS", () => {
     expect(matchCodeowners("* @general\ndocs/ @docs\n", ["packages/docs/guide.md"]).reviewers).toEqual(["docs"]);
   });
 
+  it("does not treat embedded stars as an optional directory", () => {
+    expect(matchCodeowners("* @general\nlib**/index.ts @library\n", ["libindex.ts"]).reviewers).toEqual([
+      "general",
+    ]);
+    expect(matchCodeowners("* @general\nlib**/index.ts @library\n", ["lib/index.ts"]).reviewers).toEqual([
+      "library",
+    ]);
+  });
+
   it("lets an ownerless rule clear an earlier owner", () => {
     expect(matchCodeowners("* @general\n/generated/\n", ["generated/client.ts"])).toEqual({
       reviewers: [],

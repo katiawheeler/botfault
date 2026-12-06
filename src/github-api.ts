@@ -34,6 +34,11 @@ export interface CommentInfo {
   body: string;
 }
 
+export interface ActorIdentity {
+  login: string;
+  type: string;
+}
+
 export interface CommentListing {
   comments: CommentInfo[];
   complete: boolean;
@@ -54,6 +59,7 @@ export interface CheckInfo {
 
 export interface GitHub {
   repo(): { owner: string; repo: string };
+  viewer(): Promise<ActorIdentity | null>;
   defaultBranch(): Promise<string>;
   getFile(path: string, ref: string): Promise<string | null>;
   getPullRequest(number: number): Promise<PullRequestInfo>;

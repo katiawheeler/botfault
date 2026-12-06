@@ -217,6 +217,38 @@ describe("builtin rules", () => {
     expect(hit.cause).toBe("code_bug");
   });
 
+  it("does not let an assertion in one job hide a network error in the next", () => {
+    const hit = classify(
+      ruleContext({
+        event: "ci_failed",
+        lines: [
+          ...jobLog("unit", "AssertionError: expected 1"),
+          ...jobLog("install", "npm ERR! network request failed, reason: ECONNRESET"),
+        ],
+      }),
+      [],
+    );
+    expect(hit.cause).toBe("infra");
+    expect(hit.subcause).toBe("connection");
+  });
+
+  it("downgrades a flake when the changed test name was outside the excerpt", () => {
+    const filler = Array.from({ length: 40 }, (_, index) => `ordinary line ${index}`).join("\n");
+    const raw = `RUN src/auth.test.ts\n${filler}\nmarked as flaky: auth suite`;
+    const parsed = jobLog("unit", raw);
+    const hit = classify(
+      ruleContext({
+        event: "ci_failed",
+        lines: parsed.filter((line) => line.text.includes("flaky")),
+        testFiles: ["src/auth.test.ts"],
+        changedPaths: ["src/auth.test.ts"],
+      }),
+      [],
+    );
+    expect(hit.cause).toBe("unknown");
+    expect(hit.id).toBe("guard-flake-changed-test");
+  });
+
   it("treats a gateway line after an assertion as a code bug", () => {
     const hit = classify(
       ruleContext({
@@ -226,6 +258,34 @@ describe("builtin rules", () => {
       [],
     );
     expect(hit.cause).toBe("code_bug");
+  });
+
+  it("accepts a flake when every failed file has a successful retry", () => {
+    const hit = classify(
+      ruleContext({
+        event: "ci_failed",
+        lines: jobLog(
+          "unit",
+          "FAIL src/a.test.ts\nFAIL src/b.test.ts\nsrc/a.test.ts passed on retry\nsrc/b.test.ts passed on retry",
+        ),
+        changedPaths: ["src/app.ts"],
+      }),
+      [],
+    );
+    expect(hit.cause).toBe("flaky");
+    expect(hit.id).toBe("flake-rerun-green");
+  });
+
+  it("rejects a flake when one failed file has no successful retry", () => {
+    const hit = classify(
+      ruleContext({
+        event: "ci_failed",
+        lines: jobLog("unit", "FAIL src/a.test.ts\nFAIL src/b.test.ts\nsrc/a.test.ts passed on retry"),
+        changedPaths: ["src/app.ts"],
+      }),
+      [],
+    );
+    expect(hit.cause).not.toBe("flaky");
   });
 
   it("does not call a job flaky when another test is still failing", () => {

@@ -10,7 +10,7 @@ const SECRET_PATTERNS: readonly RegExp[] = [
   /xox[baprs]-[A-Za-z0-9-]{10,}/g,
   /AKIA[0-9A-Z]{16}/g,
   /npm_[A-Za-z0-9]{20,}/g,
-  /(?:authorization\s*:\s*)\S+(?:\s+\S+)*/gi,
+  /authorization\s*:\s*(?:basic|bearer)\s+\S+/gi,
   /Bearer\s+\S+/gi,
   /(["'])?(api[_-]?key|token|secret|password|authorization)\1\s*[:=]\s*["'][^"'\n]*["']/gi,
   /(api[_-]?key|token|secret|password|authorization)\s*[:=]\s*\S+/gi,
@@ -21,6 +21,7 @@ const BEL = String.fromCharCode(0x07);
 
 export function stripAnsi(input: string): string {
   const kept: string[] = [];
+  let unterminatedUntil = -1;
   for (let index = 0; index < input.length; index += 1) {
     if (input[index] !== ESC) {
       kept.push(input[index] ?? "");
@@ -34,11 +35,16 @@ export function stripAnsi(input: string): string {
         continue;
       }
     } else if (next === "]") {
-      const end = oscEnd(input, index + 2);
-      if (end > index) {
-        index = end;
+      if (index < unterminatedUntil) {
+        kept.push(ESC);
         continue;
       }
+      const found = oscEnd(input, index + 2);
+      if (found.end > index) {
+        index = found.end;
+        continue;
+      }
+      unterminatedUntil = found.next;
     }
     kept.push(ESC);
   }
@@ -54,14 +60,14 @@ function csiEnd(input: string, start: number): number {
   return -1;
 }
 
-function oscEnd(input: string, start: number): number {
+function oscEnd(input: string, start: number): { end: number; next: number } {
   for (let index = start; index < input.length; index += 1) {
     const code = input.charCodeAt(index);
-    if (code === BEL.charCodeAt(0)) return index;
-    if (code === 0x1b && input[index + 1] === "\\") return index + 1;
-    if (code === 0x0a || code === 0x0d) return -1;
+    if (code === BEL.charCodeAt(0)) return { end: index, next: index + 1 };
+    if (code === 0x1b && input[index + 1] === "\\") return { end: index + 1, next: index + 2 };
+    if (code === 0x0a || code === 0x0d) return { end: -1, next: index };
   }
-  return -1;
+  return { end: -1, next: input.length };
 }
 
 export function redactText(input: string): string {

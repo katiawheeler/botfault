@@ -1,4 +1,5 @@
 import type {
+  ActorIdentity,
   CheckInfo,
   CommentInfo,
   CommentListing,
@@ -8,6 +9,7 @@ import type {
   ReviewInfo,
   WorkflowJobInfo,
 } from "../src/github-api.js";
+import { trustedStickyComment } from "../src/people.js";
 
 export class FakeGitHub implements GitHub {
   owner = "acme";
@@ -29,10 +31,16 @@ export class FakeGitHub implements GitHub {
   labels: { pr: number; labels: string[] }[] = [];
   createdLabels: string[] = [];
   reviewerCalls: { pr: number; reviewers: string[]; teams: string[] }[] = [];
+  commentsComplete = true;
+  viewerIdentity: ActorIdentity | null = { login: "github-actions[bot]", type: "Bot" };
   private nextCommentId = 1;
 
   repo(): { owner: string; repo: string } {
     return { owner: this.owner, repo: this.name };
+  }
+
+  async viewer(): Promise<ActorIdentity | null> {
+    return this.viewerIdentity;
   }
 
   async defaultBranch(): Promise<string> {
@@ -54,7 +62,7 @@ export class FakeGitHub implements GitHub {
   }
 
   async listIssueComments(number: number): Promise<CommentListing> {
-    return { comments: this.comments.get(number) ?? [], complete: true };
+    return { comments: this.comments.get(number) ?? [], complete: this.commentsComplete };
   }
 
   async listReviews(number: number): Promise<ReviewInfo[]> {
@@ -97,11 +105,7 @@ export class FakeGitHub implements GitHub {
 
   async createOrUpdateComment(number: number, body: string): Promise<void> {
     const list = this.comments.get(number) ?? [];
-    const existing = list.find(
-      (comment) =>
-        (comment.userType === "Bot" || /\[bot\]$/i.test(comment.userLogin)) &&
-        comment.body.includes("<!-- botfault:sticky -->"),
-    );
+    const existing = trustedStickyComment(list, this.viewerIdentity);
     if (existing) {
       existing.body = body;
     } else {

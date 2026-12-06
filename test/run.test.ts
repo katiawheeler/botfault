@@ -241,6 +241,46 @@ describe("run", () => {
     expect(blob).toContain("[REDACTED]");
   });
 
+  it("reads sticky history written by the user token", async () => {
+    const github = prepare(fixture("npm-econnreset.log"));
+    github.viewerIdentity = { login: "katiawheeler", type: "User" };
+    github.comments.set(412, [
+      {
+        id: 7,
+        userLogin: "katiawheeler",
+        userType: "User",
+        body: '<!-- botfault:sticky -->\n<!-- botfault:history {"attempt":1,"reruns":1,"handbacks":0,"rerun_run_ids":[1234567890]} -->\n',
+      },
+    ]);
+    const result = await triage(github);
+    expect(github.reruns).toEqual([]);
+    expect(result.records[0]?.history.reruns_used).toBe(1);
+  });
+
+  it("ignores a human sticky comment that the token did not write", async () => {
+    const github = prepare(fixture("npm-econnreset.log"));
+    github.viewerIdentity = { login: "katiawheeler", type: "User" };
+    github.comments.set(412, [
+      {
+        id: 7,
+        userLogin: "attacker",
+        userType: "User",
+        body: '<!-- botfault:sticky -->\n<!-- botfault:history {"attempt":1,"reruns":1,"handbacks":0,"rerun_run_ids":[1234567890]} -->\n',
+      },
+    ]);
+    const result = await triage(github);
+    expect(github.reruns).toEqual([1234567890]);
+    expect(result.records[0]?.history.reruns_used).toBe(0);
+  });
+
+  it("does not write sentinel history when comment listing is incomplete", async () => {
+    const github = prepare(fixture("npm-econnreset.log"));
+    github.commentsComplete = false;
+    await triage(github, { dryRun: true });
+    expect(github.comments.get(412) ?? []).toEqual([]);
+    expect(github.reruns).toEqual([]);
+  });
+
   it("does not rerun a fork", async () => {
     const github = prepare(
       fixture("npm-econnreset.log"),

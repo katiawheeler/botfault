@@ -4,11 +4,11 @@ import { detectAgent } from "./detect.js";
 import { normalizeEvent } from "./event.js";
 import type { CommentInfo, GitHub, ReviewInfo } from "./github-api.js";
 import { consultLlm } from "./llm.js";
-import { capLines, parseJobLog } from "./logs.js";
+import { capLines, mentionedTestFiles, parseJobLog } from "./logs.js";
 import { matchCodeowners } from "./codeowners.js";
 import { historyFromComments, historyMarker } from "./history.js";
 import { planActions, selectPolicy } from "./policy.js";
-import { isBot, STICKY_MARKER } from "./people.js";
+import { STICKY_MARKER, trustedStickyComment } from "./people.js";
 import { publicError } from "./redact.js";
 import { causeLabel, LABEL_COLORS, mentionFor, renderSticky, renderSummary } from "./render.js";
 import { classify, type RuleContext } from "./rules.js";
@@ -155,7 +155,8 @@ async function triagePullRequest(input: {
 
   const headSha = event.headSha ?? pr.headSha;
   let headMoved = Boolean(event.headSha && pr.headSha && event.headSha !== pr.headSha);
-  const lines = await collectFailedLogs(options, config, event, input.warn);
+  const collected = await collectFailedLogs(options, config, event, input.warn);
+  const lines = collected.lines;
   const priorSuccess = await sameShaSucceeded(options, event, headSha);
   const checks = event.kind === "ci_failed" && headSha ? await safeChecks(options, headSha, input.warn) : [];
   const ctx: RuleContext = {
@@ -170,6 +171,7 @@ async function triagePullRequest(input: {
     priorSuccess,
     checks,
     largeChangeFiles: config.scope.large_change_files,
+    testFiles: collected.testFiles,
   };
   const hit = classify(ctx, config.classify.customRules);
   const llm = headMoved
@@ -191,12 +193,11 @@ async function triagePullRequest(input: {
     input.warn(`Could not refresh the pull request head: ${publicError(error)}`);
   }
 
-  const trustedSticky = issueComments.some(
-    (comment) => isBot(comment.userLogin, comment.userType) && comment.body.includes(STICKY_MARKER),
-  );
-  const prior =
-    commentListing.complete || trustedSticky ? historyFromComments(issueComments) : blockedHistory();
-  if (!commentListing.complete && !trustedSticky) {
+  const writer = await options.github.viewer();
+  const trustedSticky = trustedStickyComment(issueComments, writer);
+  const historyBlocked = !commentListing.complete && !trustedSticky;
+  const prior = historyBlocked ? blockedHistory() : historyFromComments(issueComments, writer);
+  if (historyBlocked) {
     input.warn("Comment history was incomplete, so reruns and hand-backs were skipped.");
   }
   const budget = await readBudget(options, config, input.now, input.warn);
@@ -284,7 +285,7 @@ async function triagePullRequest(input: {
   const rerunMax = policy?.limits?.max_reruns_per_pr ?? config.budget.max_reruns_per_pr;
   const mention = mentionFor(agent.name, config.handback.mentions);
 
-  if (willComment) {
+  if (willComment && !historyBlocked) {
     const body = limitComment(
       renderSticky({
         history: stored,
@@ -404,22 +405,25 @@ async function collectFailedLogs(
   config: BotfaultConfig,
   event: ReturnType<typeof normalizeEvent>,
   warn: (message: string) => void,
-): Promise<RuleContext["lines"]> {
-  if (event.kind !== "ci_failed" || !event.runId) return [];
+): Promise<{ lines: RuleContext["lines"]; testFiles: string[] }> {
+  if (event.kind !== "ci_failed" || !event.runId) return { lines: [], testFiles: [] };
   const jobs = await options.github.listJobs(event.runId);
   const failed = jobs.filter((job) => job.conclusion === "failure" || job.conclusion === "timed_out");
   const lines: RuleContext["lines"] = [];
+  const testFiles = new Set<string>();
   for (const job of failed) {
+    let parsed: RuleContext["lines"];
     try {
-      const text = await options.github.downloadJobLogs(job.id);
-      lines.push(...capLines(parseJobLog(job.name, text), config.logs.max_chars, config.logs.context_lines));
+      parsed = parseJobLog(job.name, await options.github.downloadJobLogs(job.id));
     } catch (error) {
       warn(`Could not download logs for ${job.name}: ${publicError(error)}`);
       const fallback = job.steps.map((step) => `${step.name} ${step.conclusion ?? ""}`).join("\n");
-      lines.push(...capLines(parseJobLog(job.name, fallback), config.logs.max_chars, config.logs.context_lines));
+      parsed = parseJobLog(job.name, fallback);
     }
+    for (const file of mentionedTestFiles(parsed)) testFiles.add(file);
+    lines.push(...capLines(parsed, config.logs.max_chars, config.logs.context_lines));
   }
-  return lines;
+  return { lines, testFiles: [...testFiles] };
 }
 
 async function sameShaSucceeded(

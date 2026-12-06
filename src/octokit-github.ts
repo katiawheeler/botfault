@@ -1,6 +1,7 @@
 import { getOctokit } from "@actions/github";
-import { isBot, STICKY_MARKER } from "./people.js";
+import { trustedStickyComment } from "./people.js";
 import type {
+  ActorIdentity,
   CheckInfo,
   CommentInfo,
   CommentListing,
@@ -15,6 +16,7 @@ export type Octokit = ReturnType<typeof getOctokit>;
 
 export class ActionGitHub implements GitHub {
   private branch: string | null = null;
+  private actor: ActorIdentity | null | undefined;
 
   constructor(
     private readonly octokit: Octokit,
@@ -24,6 +26,17 @@ export class ActionGitHub implements GitHub {
 
   repo(): { owner: string; repo: string } {
     return { owner: this.owner, repo: this.name };
+  }
+
+  async viewer(): Promise<ActorIdentity | null> {
+    if (this.actor !== undefined) return this.actor;
+    try {
+      const response = await this.octokit.rest.users.getAuthenticated();
+      this.actor = { login: response.data.login, type: response.data.type ?? "User" };
+    } catch {
+      this.actor = null;
+    }
+    return this.actor;
   }
 
   async defaultBranch(): Promise<string> {
@@ -260,7 +273,7 @@ export class ActionGitHub implements GitHub {
 
   async createOrUpdateComment(number: number, body: string): Promise<void> {
     const listing = await this.listIssueComments(number);
-    const existing = trustedSticky(listing.comments);
+    const existing = trustedStickyComment(listing.comments, await this.viewer());
     if (!existing && !listing.complete) {
       throw new Error("comment history is incomplete, so a new sticky comment was not created");
     }
@@ -328,12 +341,6 @@ export class ActionGitHub implements GitHub {
     }
     return { items, complete: false };
   }
-}
-
-function trustedSticky(comments: readonly CommentInfo[]): CommentInfo | undefined {
-  return comments.find(
-    (comment) => isBot(comment.userLogin, comment.userType) && comment.body.includes(STICKY_MARKER),
-  );
 }
 
 function statusOf(error: unknown): number | null {

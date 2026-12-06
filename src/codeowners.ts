@@ -67,13 +67,13 @@ export function codeownersMatch(pattern: string, path: string): boolean {
 function globToRegExp(pattern: string): string {
   let out = "";
   for (let i = 0; i < pattern.length; i += 1) {
-    if (pattern.startsWith("**/", i)) {
+    if (pattern.startsWith("**/", i) && (i === 0 || pattern[i - 1] === "/")) {
       out += "(?:.*/)?";
       i += 2;
       continue;
     }
     if (pattern.startsWith("**", i)) {
-      out += ".*";
+      out += "[^/]*[^/]*";
       i += 1;
       continue;
     }
