@@ -1,0 +1,101 @@
+# yaml-language-server: $schema=../schema/botfault.config.schema.json
+# Detection lists are starting guesses. Confirm them against real agent pull requests.
+version: 1
+
+detect:
+  authors:
+    - Copilot
+    - copilot-swe-agent[bot]
+    - devin-ai-integration[bot]
+    - google-labs-jules[bot]
+  branch_prefixes:
+    - copilot/
+    - codex/
+    - claude/
+    - cursor/
+    - jules/
+  body_signatures:
+    - "Generated with Claude Code"
+    - "Co-authored-by: Claude"
+  commit_trailers:
+    - "Generated with Claude Code"
+    - "Co-authored-by: Claude"
+  agent_names:
+    copilot:
+      - Copilot
+      - copilot-swe-agent
+      - copilot/
+    claude-code:
+      - claude/
+      - "Generated with Claude Code"
+      - "Co-authored-by: Claude"
+    codex:
+      - codex/
+    cursor:
+      - cursor/
+    jules:
+      - jules/
+      - google-labs-jules
+    devin:
+      - devin-ai-integration
+
+classify:
+  mode: rules # rules | rules+llm
+  llm:
+    provider: anthropic # anthropic | openai | openai-compatible
+    key_env: BOTFAULT_LLM_KEY
+    only_for:
+      - unknown
+    max_log_chars: 12000
+  custom_rules:
+    - id: our-docker-registry-timeout
+      match: "registry.internal.example: i/o timeout"
+      cause: infra
+
+policies:
+  - when: { cause: flaky, confidence: ">=0.8" }
+    do: [rerun_failed_jobs]
+    limits: { max_reruns_per_pr: 1 }
+
+  - when: { cause: infra }
+    do: [rerun_failed_jobs, comment]
+    limits: { max_reruns_per_pr: 1 }
+
+  - when: { cause: setup }
+    do: [comment, escalate]
+
+  - when: { cause: [missing_context, code_bug, dependency] }
+    do: [comment_with_handback]
+    limits: { max_handbacks_per_pr: 2 }
+
+  - when: { cause: [scope_rejected, review_rejected, duplicate, abandoned] }
+    do: [label, summary_only]
+
+  - when: { cause: unknown }
+    do: [escalate]
+
+escalate:
+  notify: [pr_comment]
+  reviewers_from: CODEOWNERS
+
+labels:
+  prefix: agent-fail/
+
+handback:
+  # Whether a comment from GITHUB_TOKEN wakes an agent is unverified.
+  # Only Copilot is mentioned by default. Set the others after you confirm them.
+  mentions:
+    copilot: "@copilot"
+  max_per_pr: 2
+
+budget:
+  max_actions_per_day: 50
+  max_reruns_per_pr: 1
+  max_handbacks_per_pr: 2
+
+logs:
+  max_chars: 24000
+  context_lines: 8
+
+scope:
+  large_change_files: 30

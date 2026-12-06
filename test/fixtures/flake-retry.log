@@ -1,0 +1,4 @@
+2026-12-06T15:33:58.0000000Z ##[group]Run tests
+2026-12-06T15:34:00.0000000Z FAIL src/retry.test.ts
+2026-12-06T15:34:02.0000000Z passed on retry
+2026-12-06T15:34:02.1000000Z ##[endgroup]

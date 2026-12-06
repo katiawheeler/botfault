@@ -1,0 +1,109 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/katiawheeler/botfault/schema/botfault.record.schema.json",
+  "title": "botfault/v1 record",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "repo",
+    "pr",
+    "head_sha",
+    "run_id",
+    "event",
+    "agent",
+    "cause",
+    "subcause",
+    "confidence",
+    "classifier",
+    "rule_id",
+    "evidence",
+    "history",
+    "action",
+    "explanation",
+    "suggested_repo_fix",
+    "ts"
+  ],
+  "properties": {
+    "schema": { "const": "botfault/v1" },
+    "repo": { "type": "string" },
+    "pr": { "type": "integer" },
+    "head_sha": { "type": "string" },
+    "run_id": { "type": ["integer", "null"] },
+    "event": { "enum": ["ci_failed", "pr_closed"] },
+    "agent": {
+      "type": "object",
+      "required": ["name", "detected_by", "task_hint"],
+      "properties": {
+        "name": { "type": "string" },
+        "detected_by": { "enum": ["author", "branch_prefix", "body_signature", "commit_trailer"] },
+        "task_hint": { "type": ["string", "null"] }
+      }
+    },
+    "cause": {
+      "enum": [
+        "flaky",
+        "infra",
+        "setup",
+        "missing_context",
+        "dependency",
+        "code_bug",
+        "scope_rejected",
+        "review_rejected",
+        "duplicate",
+        "abandoned",
+        "unknown"
+      ]
+    },
+    "subcause": { "type": ["string", "null"] },
+    "confidence": { "type": "number" },
+    "classifier": { "const": "rules" },
+    "rule_id": { "type": ["string", "null"] },
+    "evidence": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["job", "step", "excerpt", "line"],
+        "properties": {
+          "job": { "type": "string" },
+          "step": { "type": "string" },
+          "excerpt": { "type": "string" },
+          "line": { "type": ["integer", "null"] }
+        }
+      }
+    },
+    "history": {
+      "type": "object",
+      "required": ["attempt", "reruns_used", "handbacks_used"],
+      "properties": {
+        "attempt": { "type": "integer" },
+        "reruns_used": { "type": "integer" },
+        "handbacks_used": { "type": "integer" }
+      }
+    },
+    "action": {
+      "type": "object",
+      "required": ["taken", "dry_run"],
+      "properties": {
+        "taken": { "type": "string" },
+        "dry_run": { "type": "boolean" },
+        "planned": { "type": "array", "items": { "type": "string" } },
+        "performed": { "type": "array", "items": { "type": "string" } },
+        "skipped_reason": { "type": ["string", "null"] },
+        "notes": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "explanation": { "type": "string" },
+    "suggested_repo_fix": { "type": ["string", "null"] },
+    "llm_consulted": { "type": "boolean" },
+    "llm_suggestion": {
+      "type": ["object", "null"],
+      "properties": {
+        "cause": { "type": "string" },
+        "explanation": { "type": "string" },
+        "provider": { "type": "string" }
+      }
+    },
+    "ts": { "type": "string" }
+  }
+}
