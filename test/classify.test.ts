@@ -193,6 +193,25 @@ describe("builtin rules", () => {
     expect(hit.id).toBe("guard-flake-changed-test");
   });
 
+  it.each([
+    ["FAIL ./src/auth.test.ts", "src/auth.test.ts"],
+    ["FAIL .github/scripts/check.test.ts", ".github/scripts/check.test.ts"],
+    ["FAIL /home/runner/work/repo/src/auth.test.ts", "src/auth.test.ts"],
+    ["FAILED test_widget.py::test_value", "test_widget.py"],
+  ])("downgrades a flake when the log names %s", (log, changedPath) => {
+    const hit = classify(
+      ruleContext({
+        event: "ci_failed",
+        priorSuccess: true,
+        lines: jobLog("unit", log),
+        changedPaths: [changedPath],
+      }),
+      [],
+    );
+    expect(hit.cause).toBe("unknown");
+    expect(hit.id).toBe("guard-flake-changed-test");
+  });
+
   it("keeps an in-job retry flaky when that test file was not edited", () => {
     const hit = classify(
       ruleContext({
@@ -258,6 +277,38 @@ describe("builtin rules", () => {
       [],
     );
     expect(hit.cause).toBe("code_bug");
+  });
+
+  it("accepts a flake when an absolute retry path matches the relative failure", () => {
+    const hit = classify(
+      ruleContext({
+        event: "ci_failed",
+        lines: jobLog(
+          "unit",
+          "FAIL src/a.test.ts\n/home/runner/work/repo/src/a.test.ts passed on retry",
+        ),
+        changedPaths: ["src/app.ts"],
+      }),
+      [],
+    );
+    expect(hit.cause).toBe("flaky");
+    expect(hit.id).toBe("flake-rerun-green");
+  });
+
+  it("keeps an unrelated failure unresolved when another file is retried by absolute path", () => {
+    const hit = classify(
+      ruleContext({
+        event: "ci_failed",
+        lines: jobLog(
+          "unit",
+          "FAIL src/a.test.ts\nFAIL src/b.test.ts\n/home/runner/work/repo/src/a.test.ts passed on retry",
+        ),
+        changedPaths: ["src/app.ts"],
+      }),
+      [],
+    );
+    expect(hit.cause).toBe("code_bug");
+    expect(hit.id).toBe("code-assertion");
   });
 
   it("accepts a flake when every failed file has a successful retry", () => {

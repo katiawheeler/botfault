@@ -662,7 +662,11 @@ function separateFailureRemains(lines: readonly LogLine[]): boolean {
       if (open.size === 1) open.clear();
       continue;
     }
-    for (const file of files) open.delete(file);
+    for (const file of files) {
+      for (const openFile of [...open]) {
+        if (changedTouchesTests([openFile], [file])) open.delete(openFile);
+      }
+    }
   }
   for (const open of unresolved.values()) {
     if (open.size > 0) return true;
