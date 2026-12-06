@@ -193,6 +193,25 @@ describe("builtin rules", () => {
     expect(hit.id).toBe("guard-flake-changed-test");
   });
 
+  it.each([
+    ["FAIL ./src/auth.test.ts", "src/auth.test.ts"],
+    ["FAIL .github/scripts/check.test.ts", ".github/scripts/check.test.ts"],
+    ["FAIL /home/runner/work/repo/src/auth.test.ts", "src/auth.test.ts"],
+    ["FAILED test_widget.py::test_value", "test_widget.py"],
+  ])("downgrades a flake when the log names %s", (log, changedPath) => {
+    const hit = classify(
+      ruleContext({
+        event: "ci_failed",
+        priorSuccess: true,
+        lines: jobLog("unit", log),
+        changedPaths: [changedPath],
+      }),
+      [],
+    );
+    expect(hit.cause).toBe("unknown");
+    expect(hit.id).toBe("guard-flake-changed-test");
+  });
+
   it("keeps an in-job retry flaky when that test file was not edited", () => {
     const hit = classify(
       ruleContext({

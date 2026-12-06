@@ -163978,59 +163978,90 @@ function mentionedTestFiles(lines) {
 }
 function collectTestFiles(text, found) {
     const folded = text.toLowerCase();
-    scanSuffix(text, folded, ".test.", true, found);
-    scanSuffix(text, folded, ".spec.", true, found);
-    scanSuffix(text, folded, "_test.py", false, found);
-    scanSuffix(text, folded, "_test.go", false, found);
-    let from = 0;
-    while (from < folded.length) {
-        const at = folded.indexOf("test_", from);
-        if (at < 0)
-            break;
-        from = at + 5;
-        if (at > 0 && text[at - 1] !== "/")
+    let index = 0;
+    while (index < text.length) {
+        if (!isPathChar(text[index] ?? "")) {
+            index += 1;
             continue;
-        const slash = text.indexOf("/", at);
-        const segmentEnd = slash < 0 ? text.length : slash;
-        const py = folded.lastIndexOf(".py", segmentEnd - 1);
-        if (py < at + 5 || py + 3 > segmentEnd)
-            continue;
-        logs_addPath(text, pathStart(text, at), py + 3, found);
+        }
+        const runStart = index;
+        while (index < text.length && isPathChar(text[index] ?? ""))
+            index += 1;
+        scanRun(text, folded, runStart, index, found);
     }
 }
-function scanSuffix(text, folded, marker, extension, found) {
-    let from = 0;
-    while (from < folded.length) {
+function scanRun(text, folded, runStart, runEnd, found) {
+    scanMarker(text, folded, runStart, runEnd, ".test.", true, found);
+    scanMarker(text, folded, runStart, runEnd, ".spec.", true, found);
+    scanMarker(text, folded, runStart, runEnd, "_test.py", false, found);
+    scanMarker(text, folded, runStart, runEnd, "_test.go", false, found);
+    scanPytest(text, folded, runStart, runEnd, found);
+}
+function scanMarker(text, folded, runStart, runEnd, marker, extension, found) {
+    let from = runStart;
+    let segmentStart = runStart;
+    let lastEnd = -1;
+    while (from < runEnd) {
         const at = folded.indexOf(marker, from);
-        if (at < 0)
+        if (at < 0 || at >= runEnd)
             break;
-        from = at + marker.length;
-        if (at === 0 || !isNameChar(text[at - 1] ?? ""))
+        const markerEnd = at + marker.length;
+        if (markerEnd > runEnd)
+            break;
+        let slash = text.indexOf("/", segmentStart);
+        while (slash >= 0 && slash < at) {
+            if (lastEnd > runStart)
+                logs_addPath(text, runStart, lastEnd, found);
+            lastEnd = -1;
+            segmentStart = slash + 1;
+            slash = text.indexOf("/", segmentStart);
+        }
+        from = markerEnd;
+        if (at === runStart || !isNameChar(text[at - 1] ?? ""))
             continue;
-        let end = at + marker.length;
+        let end = markerEnd;
         if (extension) {
-            const extStart = end;
-            while (end < text.length && isAlnum(text[end] ?? ""))
+            while (end < runEnd && isAlnum(text[end] ?? ""))
                 end += 1;
-            if (end === extStart)
+            if (end === markerEnd)
                 continue;
         }
-        logs_addPath(text, pathStart(text, at), end, found);
+        lastEnd = end;
+    }
+    if (lastEnd > runStart)
+        logs_addPath(text, runStart, lastEnd, found);
+}
+function scanPytest(text, folded, runStart, runEnd, found) {
+    let from = runStart;
+    while (from < runEnd) {
+        const at = folded.indexOf("test_", from);
+        if (at < 0 || at >= runEnd || at + 5 > runEnd)
+            return;
+        from = at + 5;
+        if (at > runStart && isNameChar(text[at - 1] ?? ""))
+            continue;
+        let nameEnd = at;
+        while (nameEnd < runEnd && isNameChar(text[nameEnd] ?? ""))
+            nameEnd += 1;
+        from = nameEnd;
+        const rel = folded.slice(at, nameEnd).lastIndexOf(".py");
+        if (rel < 5)
+            continue;
+        logs_addPath(text, runStart, at + rel + 3, found);
     }
 }
 function logs_addPath(text, start, end, found) {
     if (end <= start)
         return;
-    const path = text.slice(start, end);
-    if (!path || path.startsWith("/") || path.startsWith(".") || path.includes("//"))
+    const raw = text.slice(start, end);
+    if (!raw || raw.includes("//"))
+        return;
+    let path = raw;
+    while (path.startsWith("./"))
+        path = path.slice(2);
+    if (!path || path.includes("//"))
         return;
     found.add(path);
-}
-function pathStart(text, index) {
-    let start = index;
-    while (start > 0 && isPathChar(text[start - 1] ?? ""))
-        start -= 1;
-    return start;
 }
 function isPathChar(char) {
     return isNameChar(char) || char === "/";
