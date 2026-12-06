@@ -44,7 +44,10 @@ describe("project metadata", () => {
     expect(workflow).toContain("contents: read");
     expect(workflow).not.toContain("contents: write");
     expect(workflow).toContain("dry-run: true");
-    expect(workflow).toContain("uses: $/");
-    expect(workflow).not.toContain("actions/checkout");
+    expect(workflow).toContain("actions/checkout@v4");
+    expect(workflow).toContain("ref: ${{ github.event.repository.default_branch }}");
+    expect(workflow).toContain("persist-credentials: false");
+    expect(workflow).toContain("uses: ./");
+    expect(workflow).not.toContain("uses: $/");
   });
 });

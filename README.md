@@ -52,7 +52,7 @@ jobs:
         github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     steps:
-      - uses: katiawheeler/botfault@v0
+      - uses: katiawheeler/botfault@v0 # or katiawheeler/botfault@<full commit SHA>
         with:
           config: .github/botfault.yml
           dry-run: true
@@ -60,7 +60,7 @@ jobs:
 
 `dry-run` defaults to `true`. The first runs post a sticky comment that describes the verdict. They do not rerun jobs, add labels, mention an agent, or request reviewers. Set `dry-run: false` after the comments look right.
 
-`@v0` does not exist until a release tag is published. Until then, pin a commit SHA or `@main`.
+Use `katiawheeler/botfault@<sha>` or `katiawheeler/botfault@v0`. `@v0` does not exist until a release tag is published. Until then, pin the full commit SHA. Do not use a local `uses: ./` in another repository.
 
 The workflow's `workflows` list must match the `name:` of the CI workflow you want to watch. A pull request that is not from an agent ends the job without a comment.
 
@@ -192,7 +192,7 @@ History for the caps is the HTML comment `<!-- botfault:history {...} -->` insid
 | --- | --- |
 | No push and no merge | Those API calls are not in the action. Workflow `contents` is `read`. |
 | Minimal token | `actions: write` reruns failed jobs. `pull-requests: write` comments and requests reviewers. `issues: write` creates a missing label. `checks: read` sees waiting checks. |
-| No pull request code | The workflow does not check out the pull request. Config is loaded from the default branch. |
+| No pull request code | This repository's workflow checks out the default branch only (`persist-credentials: false`), then runs `uses: ./`. Other repositories pin `katiawheeler/botfault@<sha or v0>`. Config is loaded from the default branch. |
 | Logs are untrusted | Excerpts are trimmed, redacted, and quoted. The model prompt wraps them in `<untrusted_log>` and sends no tools. Hand-back text is a template. |
 | Caps | One rerun of a given run, a per-pull-request rerun cap, and two hand-backs by default. The next failure escalates. |
 | Daily budget | Count of this workflow's runs for the UTC day. Above the cap, reruns and hand-backs stop. |
@@ -205,7 +205,7 @@ History for the caps is the HTML comment `<!-- botfault:history {...} -->` insid
 ## Try it on a test repository
 
 1. Copy `.github/botfault.yml` and the workflow above into a repository you can break on purpose.
-2. Point `uses:` at a commit SHA of `katiawheeler/botfault`. This repository is private, so another repository can run the action when GitHub's private-action access allows it. Inside this repository, `uses: $/` loads the action from the commit the workflow is running, without checking out pull request code.
+2. Point `uses:` at `katiawheeler/botfault@<sha or v0>`. This repository is private, so another repository can run the action when GitHub's private-action access allows it. This repository's own workflow checks out the default branch and uses `uses: ./`, so it does not run the action from the pull request.
 3. Leave `dry-run: true`.
 4. Add a workflow named `CI` that fails on a pull request.
 5. Open a pull request from a branch such as `copilot/try-botfault`, or with an author in `detect.authors`.
