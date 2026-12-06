@@ -1,0 +1,296 @@
+import { describe, expect, it } from "vitest";
+import { parseConfig } from "../src/config.js";
+import { builtinRules, classify } from "../src/rules.js";
+import { fixture, jobLog, ruleContext } from "./helpers.js";
+
+describe("builtin rules", () => {
+  it("ships about 15 to 20 rules", () => {
+    expect(builtinRules.length).toBeGreaterThanOrEqual(15);
+    expect(builtinRules.length).toBeLessThanOrEqual(20);
+  });
+
+  it.each([
+    {
+      name: "duplicate close",
+      event: "pr_closed" as const,
+      comments: [{ login: "katia", type: "User", body: "Duplicate of #12" }],
+      cause: "duplicate",
+      id: "closed-duplicate",
+    },
+    {
+      name: "stale close",
+      event: "pr_closed" as const,
+      comments: [{ login: "stale[bot]", type: "Bot", body: "Closing this pull request because it has been inactive." }],
+      cause: "abandoned",
+      id: "closed-abandoned-stale",
+    },
+    {
+      name: "review rejection",
+      event: "pr_closed" as const,
+      reviews: [{ login: "katia", type: "User", state: "CHANGES_REQUESTED", body: "Please take a different approach." }],
+      cause: "review_rejected",
+      id: "closed-review-rejected",
+    },
+    {
+      name: "large close",
+      event: "pr_closed" as const,
+      changedPaths: Array.from({ length: 40 }, (_, index) => `src/f${index}.ts`),
+      cause: "scope_rejected",
+      id: "closed-scope",
+    },
+    {
+      name: "quiet close",
+      event: "pr_closed" as const,
+      cause: "abandoned",
+      id: "closed-abandoned-quiet",
+    },
+    {
+      name: "same sha already passed",
+      event: "ci_failed" as const,
+      priorSuccess: true,
+      log: "error: the helper failed once",
+      cause: "flaky",
+      id: "flake-rerun-green",
+    },
+    {
+      name: "known flake signature",
+      event: "ci_failed" as const,
+      log: "src/slow.test.ts was marked as flaky",
+      cause: "flaky",
+      id: "flake-known-signature",
+    },
+    {
+      name: "runner oom",
+      event: "ci_failed" as const,
+      log: fixture("runner-oom.log"),
+      cause: "infra",
+      id: "infra-runner",
+    },
+    {
+      name: "registry reset",
+      event: "ci_failed" as const,
+      log: fixture("npm-econnreset.log"),
+      cause: "infra",
+      id: "infra-network",
+    },
+    {
+      name: "workflow approval",
+      event: "ci_failed" as const,
+      log: "This workflow is awaiting approval from a maintainer.",
+      cause: "setup",
+      id: "setup-approval",
+    },
+    {
+      name: "missing secret",
+      event: "ci_failed" as const,
+      log: "Error: secret is not available to this workflow",
+      cause: "setup",
+      id: "setup-secret",
+    },
+    {
+      name: "missing node",
+      event: "ci_failed" as const,
+      log: "bash: node: command not found",
+      cause: "setup",
+      id: "setup-missing-tool",
+    },
+    {
+      name: "missing npm script",
+      event: "ci_failed" as const,
+      log: fixture("npm-missing-script.log"),
+      cause: "missing_context",
+      id: "ctx-missing-script",
+    },
+    {
+      name: "jest flags on vitest",
+      event: "ci_failed" as const,
+      log: fixture("vitest-unknown-option.log"),
+      cause: "missing_context",
+      id: "ctx-wrong-runner",
+    },
+    {
+      name: "eslint config",
+      event: "ci_failed" as const,
+      log: fixture("eslint-config.log"),
+      cause: "missing_context",
+      id: "ctx-lint-config",
+    },
+    {
+      name: "generated files",
+      event: "ci_failed" as const,
+      log: "generated files are out of date",
+      cause: "missing_context",
+      id: "ctx-generated",
+    },
+    {
+      name: "dependency resolution",
+      event: "ci_failed" as const,
+      log: "npm ERR! code ERESOLVE\nCould not resolve dependency",
+      cause: "dependency",
+      id: "dep-resolve",
+    },
+    {
+      name: "module missing after lockfile edit",
+      event: "ci_failed" as const,
+      log: fixture("missing-module.log"),
+      changedPaths: ["package.json", "package-lock.json"],
+      cause: "dependency",
+      id: "dep-module-lockfile",
+    },
+    {
+      name: "compile error",
+      event: "ci_failed" as const,
+      log: "src/app.ts(3,1): error TS2322: Type 'string' is not assignable to type 'number'.",
+      cause: "code_bug",
+      id: "code-compile",
+    },
+    {
+      name: "assertion",
+      event: "ci_failed" as const,
+      log: fixture("jest-assertion.log"),
+      cause: "code_bug",
+      id: "code-assertion",
+    },
+  ])("$name -> $cause", (row) => {
+    const hit = classify(
+      ruleContext({
+        event: row.event,
+        lines: row.log ? jobLog("unit", row.log) : [],
+        changedPaths: row.changedPaths ?? [],
+        comments: row.comments ?? [],
+        reviews: row.reviews ?? [],
+        priorSuccess: row.priorSuccess ?? false,
+      }),
+      [],
+    );
+    expect(hit.cause).toBe(row.cause);
+    expect(hit.id).toBe(row.id);
+  });
+
+  it("does not call a real test failure flaky", () => {
+    const hit = classify(
+      ruleContext({
+        event: "ci_failed",
+        lines: jobLog("unit", fixture("jest-assertion.log")),
+        changedPaths: ["src/auth.test.ts"],
+      }),
+      [],
+    );
+    expect(hit.cause).toBe("code_bug");
+  });
+
+  it("downgrades a flake signal when the failing test changed", () => {
+    const hit = classify(
+      ruleContext({
+        event: "ci_failed",
+        priorSuccess: true,
+        lines: jobLog("unit", "FAIL src/auth.test.ts\nerror: timeout"),
+        changedPaths: ["src/auth.test.ts"],
+      }),
+      [],
+    );
+    expect(hit.cause).toBe("unknown");
+    expect(hit.id).toBe("guard-flake-changed-test");
+  });
+
+  it("keeps an in-job retry flaky when that test file was not edited", () => {
+    const hit = classify(
+      ruleContext({
+        event: "ci_failed",
+        lines: jobLog("unit", fixture("flake-retry.log")),
+        changedPaths: ["README.md"],
+      }),
+      [],
+    );
+    expect(hit.cause).toBe("flaky");
+    expect(hit.id).toBe("flake-rerun-green");
+  });
+
+  it("treats a gateway status inside an assertion as a code bug", () => {
+    const hit = classify(
+      ruleContext({
+        event: "ci_failed",
+        lines: jobLog("unit", "AssertionError: Expected 200 received 502 Bad Gateway"),
+      }),
+      [],
+    );
+    expect(hit.cause).toBe("code_bug");
+  });
+
+  it("lets a custom rule match before the builtin list", () => {
+    const config = parseConfig(`
+version: 1
+classify:
+  custom_rules:
+    - id: our-docker-registry-timeout
+      match: "registry.internal.example: i/o timeout"
+      cause: infra
+`);
+    const hit = classify(
+      ruleContext({
+        event: "ci_failed",
+        lines: jobLog(
+          "build",
+          "registry.internal.example: i/o timeout\nAssertionError: Expected true received false",
+        ),
+      }),
+      config.classify.customRules,
+    );
+    expect(hit.id).toBe("our-docker-registry-timeout");
+    expect(hit.cause).toBe("infra");
+  });
+
+  it("still refuses a custom flake label when the test file changed", () => {
+    const config = parseConfig(`
+version: 1
+classify:
+  custom_rules:
+    - id: our-flake
+      match: "marked as flaky"
+      cause: flaky
+      confidence: 0.99
+`);
+    const hit = classify(
+      ruleContext({
+        event: "ci_failed",
+        lines: jobLog("unit", "src/auth.test.ts marked as flaky"),
+        changedPaths: ["src/auth.test.ts"],
+      }),
+      config.classify.customRules,
+    );
+    expect(hit.cause).toBe("unknown");
+    expect(hit.id).toBe("guard-flake-changed-test");
+  });
+
+  it("returns unknown when nothing matches", () => {
+    const hit = classify(
+      ruleContext({
+        event: "ci_failed",
+        lines: jobLog("unit", "Process completed with exit code 1"),
+      }),
+      [],
+    );
+    expect(hit.cause).toBe("unknown");
+    expect(hit.id).toBe("unknown");
+  });
+
+  it("explains the vitest flag failure the way the sample record does", () => {
+    const hit = classify(
+      ruleContext({
+        event: "ci_failed",
+        lines: jobLog("unit", fixture("vitest-unknown-option.log")),
+      }),
+      [],
+    );
+    expect(hit.confidence).toBe(0.82);
+    expect(hit.explanation).toBe(
+      "Agent used Jest flags; this repo runs Vitest. Test command is not in AGENTS.md.",
+    );
+    expect(hit.suggestedRepoFix).toBe("Add the test command to AGENTS.md.");
+    expect(hit.evidence[0]).toMatchObject({
+      job: "unit",
+      step: "Run tests",
+      excerpt: "error: Unknown option --runInBand (vitest)",
+    });
+  });
+});

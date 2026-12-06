@@ -1,0 +1,30 @@
+name: agent-ci-triage
+
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+  pull_request:
+    types: [closed]
+
+permissions:
+  actions: write
+  pull-requests: write
+  issues: write
+  contents: read
+  checks: read
+
+jobs:
+  triage:
+    if: >-
+      (github.event_name == 'workflow_run' &&
+        (github.event.workflow_run.conclusion == 'failure' ||
+         github.event.workflow_run.conclusion == 'timed_out')) ||
+      (github.event_name == 'pull_request' && github.event.pull_request.merged == false)
+    runs-on: ubuntu-latest
+    steps:
+      # The action reads logs and config through the API. It does not check out pull request code.
+      - uses: ./
+        with:
+          config: .github/botfault.yml
+          dry-run: true

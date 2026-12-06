@@ -1,0 +1,116 @@
+import { redactText, stripAnsi } from "./redact.js";
+import { safeExcerpt } from "./text.js";
+import type { Evidence } from "./types.js";
+
+export interface LogLine {
+  job: string;
+  step: string;
+  line: number;
+  text: string;
+}
+
+const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\s?/;
+const INTERESTING =
+  /error|fail|exception|timeout|panic|econn|enotfound|eai_again|cannot find|could not|unknown option|missing script|not found|out of memory|killed|rate limit|##\[error\]|assertion|ts\d{3,}|erresolve|flaky|502|503|504/i;
+
+const TAIL_CHARS = 2_000_000;
+
+export function parseJobLog(job: string, raw: string): LogLine[] {
+  const source = raw.length > TAIL_CHARS ? raw.slice(raw.length - TAIL_CHARS) : raw;
+  const rows = source.split(/\r?\n/);
+  const lines: LogLine[] = [];
+  let step = "log";
+  let number = 0;
+  for (const row of rows) {
+    number += 1;
+    let text = stripAnsi(row).replace(TIMESTAMP, "");
+    if (text.startsWith("##[group]")) {
+      const name = text.slice("##[group]".length).trim();
+      if (name) step = name;
+      continue;
+    }
+    if (text.startsWith("##[endgroup]") || text.trim() === "") continue;
+    text = redactText(text);
+    lines.push({ job, step, line: number, text });
+  }
+  return lines;
+}
+
+export function findLines(lines: readonly LogLine[], pattern: RegExp, limit = 3): LogLine[] {
+  const found: LogLine[] = [];
+  for (const line of lines) {
+    if (pattern.test(line.text)) {
+      found.push(line);
+      if (found.length >= limit) break;
+    }
+  }
+  return found;
+}
+
+export function findLine(lines: readonly LogLine[], pattern: RegExp): LogLine | null {
+  return findLines(lines, pattern, 1)[0] ?? null;
+}
+
+export function evidenceFrom(line: LogLine): Evidence {
+  return {
+    job: line.job,
+    step: line.step,
+    excerpt: safeExcerpt(line.text),
+    line: line.line,
+  };
+}
+
+export function capLines(lines: readonly LogLine[], maxChars: number, contextLines: number): LogLine[] {
+  const keep = new Set<number>();
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (!line || !INTERESTING.test(line.text)) continue;
+    const from = Math.max(0, i - contextLines);
+    const to = Math.min(lines.length - 1, i + contextLines);
+    for (let j = from; j <= to; j += 1) keep.add(j);
+  }
+  if (keep.size === 0) {
+    const start = Math.max(0, lines.length - 40);
+    for (let j = start; j < lines.length; j += 1) keep.add(j);
+  }
+  const selected: LogLine[] = [];
+  let chars = 0;
+  const indexes = [...keep].sort((a, b) => a - b);
+  for (let n = indexes.length - 1; n >= 0; n -= 1) {
+    const index = indexes[n];
+    if (index === undefined) continue;
+    const line = lines[index];
+    if (!line) continue;
+    chars += line.text.length + 1;
+    if (chars > maxChars && selected.length > 0) break;
+    selected.push(line);
+  }
+  selected.reverse();
+  return selected;
+}
+
+export function mentionedTestFiles(lines: readonly LogLine[]): string[] {
+  const found = new Set<string>();
+  const pattern =
+    /((?:[\w.-]+\/)*[\w.-]+\.(?:test|spec)\.[A-Za-z0-9]+|(?:[\w.-]+\/)*test_[\w.-]+\.py|(?:[\w.-]+\/)*[\w.-]+_test\.go)/gi;
+  for (const line of lines) {
+    pattern.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = pattern.exec(line.text)) !== null) {
+      const path = match[1];
+      if (path) found.add(path);
+    }
+  }
+  return [...found];
+}
+
+export function changedTouchesTests(changed: readonly string[], tests: readonly string[]): boolean {
+  for (const changedPath of changed) {
+    const left = changedPath.replace(/\\/g, "/").replace(/^\.\//, "");
+    for (const testPath of tests) {
+      const right = testPath.replace(/\\/g, "/").replace(/^\.\//, "");
+      if (left === right || left.endsWith(`/${right}`) || right.endsWith(`/${left}`)) return true;
+    }
+  }
+  return false;
+}
