@@ -22,4 +22,21 @@ describe("CODEOWNERS", () => {
       teams: [],
     });
   });
+
+  it("matches a double-star pattern at the repository root", () => {
+    expect(matchCodeowners("* @general\n**/*.ts @typescript-owner\n", ["index.ts"]).reviewers).toEqual([
+      "typescript-owner",
+    ]);
+  });
+
+  it("matches an unanchored directory rule at any depth", () => {
+    expect(matchCodeowners("* @general\ndocs/ @docs\n", ["packages/docs/guide.md"]).reviewers).toEqual(["docs"]);
+  });
+
+  it("lets an ownerless rule clear an earlier owner", () => {
+    expect(matchCodeowners("* @general\n/generated/\n", ["generated/client.ts"])).toEqual({
+      reviewers: [],
+      teams: [],
+    });
+  });
 });

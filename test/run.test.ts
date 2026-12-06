@@ -104,6 +104,16 @@ describe("run", () => {
     expect(result.errors).toEqual([]);
   });
 
+  it("stores a rerun when the policy does not ask for a comment", async () => {
+    const github = prepare(fixture("flake-retry.log"));
+    const result = await triage(github);
+    expect(result.records[0]?.cause).toBe("flaky");
+    expect(github.reruns).toEqual([1234567890]);
+    const body = github.comments.get(412)?.[0]?.body ?? "";
+    expect(body).toContain("<!-- botfault:history");
+    expect(body).toContain('"reruns":1');
+  });
+
   it("does not rerun the same pull request a second time", async () => {
     const github = prepare(fixture("npm-econnreset.log"));
     await triage(github);

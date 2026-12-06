@@ -41,9 +41,8 @@ function parseRules(content: string): OwnerRule[] {
     if (!line) continue;
     const parts = line.split(/\s+/);
     const pattern = parts[0];
-    const owners = parts.slice(1);
-    if (!pattern || owners.length === 0) continue;
-    rules.push({ pattern, owners });
+    if (!pattern) continue;
+    rules.push({ pattern, owners: parts.slice(1) });
   }
   return rules;
 }
@@ -56,7 +55,11 @@ export function codeownersMatch(pattern: string, path: string): boolean {
   const directory = source.endsWith("/");
   if (directory) source = source.slice(0, -1);
   const body = globToRegExp(source);
-  if (directory) return new RegExp(`^${body}(?:/|$)`).test(normalized);
+  if (directory) {
+    const rooted = anchored || source.includes("/");
+    const prefix = rooted ? "^" : "(?:^|/)";
+    return new RegExp(`${prefix}${body}(?:/|$)`).test(normalized);
+  }
   if (!anchored && !pattern.includes("/")) return new RegExp(`(^|/)${body}$`).test(normalized);
   return new RegExp(`^${body}$`).test(normalized);
 }
@@ -64,6 +67,11 @@ export function codeownersMatch(pattern: string, path: string): boolean {
 function globToRegExp(pattern: string): string {
   let out = "";
   for (let i = 0; i < pattern.length; i += 1) {
+    if (pattern.startsWith("**/", i)) {
+      out += "(?:.*/)?";
+      i += 2;
+      continue;
+    }
     if (pattern.startsWith("**", i)) {
       out += ".*";
       i += 1;

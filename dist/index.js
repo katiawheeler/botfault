@@ -150240,12 +150240,15 @@ class ActionGitHub {
             repo: this.name,
             pull_number: number,
         });
-        const commits = await this.octokit.rest.pulls.listCommits({
+        const commits = await this.collectPages((page) => this.octokit.rest.pulls
+            .listCommits({
             owner: this.owner,
             repo: this.name,
             pull_number: number,
             per_page: 100,
-        });
+            page,
+        })
+            .then((response) => response.data));
         const pull = response.data;
         return {
             number: pull.number,
@@ -150259,45 +150262,40 @@ class ActionGitHub {
             baseRef: pull.base.ref,
             headRepoFullName: pull.head.repo?.full_name ?? "",
             baseRepoFullName: pull.base.repo?.full_name ?? `${this.owner}/${this.name}`,
-            commitMessages: commits.data.map((commit) => commit.commit.message),
+            commitMessages: commits.items.map((commit) => commit.commit.message),
         };
     }
     async listPullRequestFiles(number) {
-        const names = [];
-        for (let page = 1; page <= 3; page += 1) {
-            const response = await this.octokit.rest.pulls.listFiles({
-                owner: this.owner,
-                repo: this.name,
-                pull_number: number,
-                per_page: 100,
-                page,
-            });
-            names.push(...response.data.map((file) => file.filename));
-            if (response.data.length < 100)
-                break;
-        }
-        return names;
+        const pages = await this.collectPages((page) => this.octokit.rest.pulls
+            .listFiles({
+            owner: this.owner,
+            repo: this.name,
+            pull_number: number,
+            per_page: 100,
+            page,
+        })
+            .then((response) => response.data));
+        return pages.items.map((file) => file.filename);
     }
     async listIssueComments(number) {
-        const comments = [];
-        for (let page = 1; page <= 5; page += 1) {
-            const response = await this.octokit.rest.issues.listComments({
-                owner: this.owner,
-                repo: this.name,
-                issue_number: number,
-                per_page: 100,
-                page,
-            });
-            comments.push(...response.data.map((comment) => ({
+        const pages = await this.collectPages((page) => this.octokit.rest.issues
+            .listComments({
+            owner: this.owner,
+            repo: this.name,
+            issue_number: number,
+            per_page: 100,
+            page,
+        })
+            .then((response) => response.data), 30);
+        return {
+            complete: pages.complete,
+            comments: pages.items.map((comment) => ({
                 id: comment.id,
                 userLogin: comment.user?.login ?? "",
                 userType: comment.user?.type ?? "User",
                 body: comment.body ?? "",
-            })));
-            if (response.data.length < 100)
-                break;
-        }
-        return comments;
+            })),
+        };
     }
     async listReviews(number) {
         const response = await this.octokit.rest.pulls.listReviews({
@@ -150430,8 +150428,11 @@ class ActionGitHub {
         });
     }
     async createOrUpdateComment(number, body) {
-        const comments = await this.listIssueComments(number);
-        const existing = comments.find((comment) => comment.body.includes(STICKY_MARKER));
+        const listing = await this.listIssueComments(number);
+        const existing = trustedSticky(listing.comments);
+        if (!existing && !listing.complete) {
+            throw new Error("comment history is incomplete, so a new sticky comment was not created");
+        }
         if (existing) {
             await this.octokit.rest.issues.updateComment({
                 owner: this.owner,
@@ -150483,6 +150484,19 @@ class ActionGitHub {
             team_reviewers: teams,
         });
     }
+    async collectPages(load, maxPages = 10) {
+        const items = [];
+        for (let page = 1; page <= maxPages; page += 1) {
+            const batch = await load(page);
+            items.push(...batch);
+            if (batch.length < 100)
+                return { items, complete: true };
+        }
+        return { items, complete: false };
+    }
+}
+function trustedSticky(comments) {
+    return comments.find((comment) => isBot(comment.userLogin, comment.userType) && comment.body.includes(STICKY_MARKER));
 }
 function statusOf(error) {
     if (typeof error === "object" && error && "status" in error) {
@@ -150521,14 +150535,59 @@ const SECRET_PATTERNS = [
     /xox[baprs]-[A-Za-z0-9-]{10,}/g,
     /AKIA[0-9A-Z]{16}/g,
     /npm_[A-Za-z0-9]{20,}/g,
-    /Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi,
-    /(api[_-]?key|token|secret|password|authorization)\s*[=:]\s*["']?[^\s"']+/gi,
+    /(?:authorization\s*:\s*)\S+(?:\s+\S+)*/gi,
+    /Bearer\s+\S+/gi,
+    /(["'])?(api[_-]?key|token|secret|password|authorization)\1\s*[:=]\s*["'][^"'\n]*["']/gi,
+    /(api[_-]?key|token|secret|password|authorization)\s*[:=]\s*\S+/gi,
 ];
 const ESC = String.fromCharCode(0x1b);
 const BEL = String.fromCharCode(0x07);
-const ANSI = new RegExp(`${ESC}(?:\\[[0-9;]*[A-Za-z]|\\][^${BEL}]*(?:${BEL}|${ESC}\\\\))`, "g");
 function stripAnsi(input) {
-    return input.replace(ANSI, "");
+    const kept = [];
+    for (let index = 0; index < input.length; index += 1) {
+        if (input[index] !== ESC) {
+            kept.push(input[index] ?? "");
+            continue;
+        }
+        const next = input[index + 1];
+        if (next === "[") {
+            const end = csiEnd(input, index + 2);
+            if (end > index) {
+                index = end;
+                continue;
+            }
+        }
+        else if (next === "]") {
+            const end = oscEnd(input, index + 2);
+            if (end > index) {
+                index = end;
+                continue;
+            }
+        }
+        kept.push(ESC);
+    }
+    return kept.join("");
+}
+function csiEnd(input, start) {
+    const limit = Math.min(input.length, start + 32);
+    for (let index = start; index < limit; index += 1) {
+        const code = input.charCodeAt(index);
+        if (code >= 0x40 && code <= 0x7e)
+            return index;
+    }
+    return -1;
+}
+function oscEnd(input, start) {
+    for (let index = start; index < input.length; index += 1) {
+        const code = input.charCodeAt(index);
+        if (code === BEL.charCodeAt(0))
+            return index;
+        if (code === 0x1b && input[index + 1] === "\\")
+            return index + 1;
+        if (code === 0x0a || code === 0x0d)
+            return -1;
+    }
+    return -1;
 }
 function redactText(input) {
     let text = input;
@@ -163773,16 +163832,22 @@ const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\s?/;
 const INTERESTING = /error|fail|exception|timeout|panic|econn|enotfound|eai_again|cannot find|could not|unknown option|missing script|not found|out of memory|killed|rate limit|##\[error\]|assertion|ts\d{3,}|erresolve|flaky|502|503|504/i;
 const TAIL_CHARS = 2_000_000;
 function parseJobLog(job, raw) {
-    const source = raw.length > TAIL_CHARS ? raw.slice(raw.length - TAIL_CHARS) : raw;
+    const jobName = redactText(stripAnsi(job));
+    let source = raw;
+    let number = 0;
+    if (raw.length > TAIL_CHARS) {
+        const tailStart = raw.length - TAIL_CHARS;
+        source = raw.slice(tailStart);
+        number = raw.slice(0, tailStart).split(/\n/).length - 1;
+    }
     const rows = source.split(/\r?\n/);
     const lines = [];
     let step = "log";
-    let number = 0;
     for (const row of rows) {
         number += 1;
         let text = stripAnsi(row).replace(TIMESTAMP, "");
         if (text.startsWith("##[group]")) {
-            const name = text.slice("##[group]".length).trim();
+            const name = redactText(text.slice("##[group]".length).trim());
             if (name)
                 step = name;
             continue;
@@ -163790,7 +163855,7 @@ function parseJobLog(job, raw) {
         if (text.startsWith("##[endgroup]") || text.trim() === "")
             continue;
         text = redactText(text);
-        lines.push({ job, step, line: number, text });
+        lines.push({ job: jobName, step, line: number, text });
     }
     return lines;
 }
@@ -163852,7 +163917,7 @@ function capLines(lines, maxChars, contextLines) {
 }
 function mentionedTestFiles(lines) {
     const found = new Set();
-    const pattern = /((?:[\w.-]+\/)*[\w.-]+\.(?:test|spec)\.[A-Za-z0-9]+|(?:[\w.-]+\/)*test_[\w.-]+\.py|(?:[\w.-]+\/)*[\w.-]+_test\.go)/gi;
+    const pattern = /((?:[\w.-]+\/)*[\w.-]+\.(?:test|spec)\.[A-Za-z0-9]+|(?:[\w.-]+\/)*test_[\w.-]+\.py|(?:[\w.-]+\/)*[\w.-]+_test\.py|(?:[\w.-]+\/)*[\w.-]+_test\.go)/gi;
     for (const line of lines) {
         pattern.lastIndex = 0;
         let match;
@@ -164066,6 +164131,8 @@ function flakeRerunGreen(ctx) {
         return null;
     const retry = findLine(ctx.lines, /passed on retry|retry \d+ (?:succeeded|passed)|attempt \d+ passed/i);
     if (!ctx.priorSuccess && !retry)
+        return null;
+    if (!ctx.priorSuccess && retry && separateFailureRemains(ctx.lines, retry))
         return null;
     return makeHit({
         id: "flake-rerun-green",
@@ -164399,11 +164466,38 @@ function makeHit(input) {
     };
 }
 function findNonAssertion(lines, pattern) {
+    let assertionWindow = 0;
     for (const line of lines) {
-        if (pattern.test(line.text) && !isAssertionText(line.text))
+        if (isAssertionText(line.text)) {
+            assertionWindow = 6;
+            continue;
+        }
+        if (assertionWindow > 0) {
+            assertionWindow -= 1;
+            continue;
+        }
+        pattern.lastIndex = 0;
+        if (pattern.test(line.text))
             return line;
     }
     return null;
+}
+function separateFailureRemains(lines, retry) {
+    const failing = new Set();
+    for (const line of lines) {
+        if (!isAssertionText(line.text) && !/\bFAIL(?:ED)?\b/.test(line.text))
+            continue;
+        for (const file of mentionedTestFiles([line]))
+            failing.add(file);
+    }
+    const recovered = new Set(mentionedTestFiles([retry]));
+    if (recovered.size === 0)
+        return failing.size > 1;
+    for (const file of failing) {
+        if (!recovered.has(file))
+            return true;
+    }
+    return false;
 }
 function isAssertionText(text) {
     return /AssertionError|Expected\b.+\breceived\b|assert(?:ion)? failed|toBe\(|toEqual\(/i.test(text);
@@ -164856,7 +164950,7 @@ async function consultLlm(input) {
     }
     if (input.llm.provider === "openai-compatible" && (!input.llm.endpoint || !input.llm.model)) {
         input.log("openai-compatible needs llm.endpoint and llm.model. The model step was skipped.");
-        return { consulted: true, suggestion: null };
+        return { consulted: false, suggestion: null };
     }
     const prompt = buildPrompt(input.lines, input.llm.max_log_chars);
     try {
@@ -165023,10 +165117,9 @@ function parseRules(content) {
             continue;
         const parts = line.split(/\s+/);
         const pattern = parts[0];
-        const owners = parts.slice(1);
-        if (!pattern || owners.length === 0)
+        if (!pattern)
             continue;
-        rules.push({ pattern, owners });
+        rules.push({ pattern, owners: parts.slice(1) });
     }
     return rules;
 }
@@ -165039,8 +165132,11 @@ function codeownersMatch(pattern, path) {
     if (directory)
         source = source.slice(0, -1);
     const body = globToRegExp(source);
-    if (directory)
-        return new RegExp(`^${body}(?:/|$)`).test(normalized);
+    if (directory) {
+        const rooted = anchored || source.includes("/");
+        const prefix = rooted ? "^" : "(?:^|/)";
+        return new RegExp(`${prefix}${body}(?:/|$)`).test(normalized);
+    }
     if (!anchored && !pattern.includes("/"))
         return new RegExp(`(^|/)${body}$`).test(normalized);
     return new RegExp(`^${body}$`).test(normalized);
@@ -165048,6 +165144,11 @@ function codeownersMatch(pattern, path) {
 function globToRegExp(pattern) {
     let out = "";
     for (let i = 0; i < pattern.length; i += 1) {
+        if (pattern.startsWith("**/", i)) {
+            out += "(?:.*/)?";
+            i += 2;
+            continue;
+        }
         if (pattern.startsWith("**", i)) {
             out += ".*";
             i += 1;
@@ -165105,10 +165206,12 @@ function parseHistory(body) {
         return emptyHistory();
     }
 }
-function historyFromComments(bodies) {
-    for (const body of bodies) {
-        if (body.includes(STICKY_MARKER))
-            return parseHistory(body);
+function historyFromComments(comments) {
+    for (const comment of comments) {
+        if (!isBot(comment.userLogin, comment.userType))
+            continue;
+        if (comment.body.includes(STICKY_MARKER))
+            return parseHistory(comment.body);
     }
     return emptyHistory();
 }
@@ -165330,7 +165433,9 @@ function evidenceSentence(evidence) {
         return "Evidence: no log excerpt was captured.";
     const parts = evidence.slice(0, 3).map((item) => {
         const quoted = neutralizeMentions(item.excerpt).replace(/"/g, "'");
-        return `"${quoted}" in job ${item.job}, step ${item.step}`;
+        const job = neutralizeMentions(item.job);
+        const step = neutralizeMentions(item.step);
+        return `"${quoted}" in job ${job}, step ${step}`;
     });
     return `Evidence: ${parts.join("; ")}.`;
 }
@@ -165354,7 +165459,7 @@ function renderSticky(input) {
 }
 function renderSummary(record) {
     const evidence = record.evidence
-        .map((item) => `- \`${item.job}\` / \`${item.step}\`: ${item.excerpt}`)
+        .map((item) => `- \`${neutralizeMentions(item.job)}\` / \`${neutralizeMentions(item.step)}\`: ${neutralizeMentions(item.excerpt)}`)
         .join("\n");
     const suggestion = record.llm_suggestion
         ? `\n\nModel suggestion (does not change the cause): ${record.llm_suggestion.cause}. ${record.llm_suggestion.explanation}`
@@ -165544,15 +165649,16 @@ async function triagePullRequest(input) {
         input.log(`PR #${prNumber} is not an agent pull request.`);
         return { record: null, errors: [], warnings: [] };
     }
-    const [changedPaths, issueComments, reviews, reviewComments] = await Promise.all([
+    const [changedPaths, commentListing, reviews, reviewComments] = await Promise.all([
         options.github.listPullRequestFiles(prNumber),
         options.github.listIssueComments(prNumber),
         options.github.listReviews(prNumber),
         options.github.listReviewComments(prNumber),
     ]);
+    const issueComments = commentListing.comments;
     const headSha = event.headSha ?? pr.headSha;
-    const headMoved = Boolean(event.headSha && pr.headSha && event.headSha !== pr.headSha);
-    const lines = await collectFailedLogs(options, event, input.warn);
+    let headMoved = Boolean(event.headSha && pr.headSha && event.headSha !== pr.headSha);
+    const lines = await collectFailedLogs(options, config, event, input.warn);
     const priorSuccess = await sameShaSucceeded(options, event, headSha);
     const checks = event.kind === "ci_failed" && headSha ? await safeChecks(options, headSha, input.warn) : [];
     const ctx = {
@@ -165580,7 +165686,19 @@ async function triagePullRequest(input) {
             fetchImpl: options.llmFetch ?? fetch,
             log: input.log,
         });
-    const prior = historyFromComments(issueComments.map((comment) => comment.body));
+    try {
+        const fresh = await options.github.getPullRequest(prNumber);
+        if ((event.headSha && fresh.headSha !== event.headSha) || fresh.headSha !== pr.headSha)
+            headMoved = true;
+    }
+    catch (error) {
+        input.warn(`Could not refresh the pull request head: ${publicError(error)}`);
+    }
+    const trustedSticky = issueComments.some((comment) => isBot(comment.userLogin, comment.userType) && comment.body.includes(STICKY_MARKER));
+    const prior = commentListing.complete || trustedSticky ? historyFromComments(issueComments) : blockedHistory();
+    if (!commentListing.complete && !trustedSticky) {
+        input.warn("Comment history was incomplete, so reruns and hand-backs were skipped.");
+    }
     const budget = await readBudget(options, config, input.now, input.warn);
     const policy = selectPolicy(config.policies, hit.cause, hit.confidence);
     const fork = pr.headRepoFullName !== pr.baseRepoFullName;
@@ -165592,7 +165710,7 @@ async function triagePullRequest(input) {
         headMoved,
         budgetExceeded: budget.exceeded,
         defaultMaxReruns: config.budget.max_reruns_per_pr,
-        defaultMaxHandbacks: config.handback.max_per_pr,
+        defaultMaxHandbacks: Math.min(config.handback.max_per_pr, config.budget.max_handbacks_per_pr),
     });
     if (budget.note)
         plan.notes.push(budget.note);
@@ -165641,20 +165759,24 @@ async function triagePullRequest(input) {
                 }
             }
             catch (error) {
+                reviewers = [];
                 warnings.push(`reviewers: ${publicError(error)}`);
+                plan.notes.push("CODEOWNERS reviewers could not be requested.");
             }
         }
     }
+    const reran = performed.includes("rerun_failed_jobs");
     const willComment = !plan.skippedReason &&
-        (options.dryRun || plan.actions.some((action) => COMMUNICATIVE.has(action)));
+        (options.dryRun || reran || plan.actions.some((action) => COMMUNICATIVE.has(action)));
     const willHandback = willComment && !options.dryRun && plan.actions.includes("comment_with_handback");
-    const stored = nextHistory(prior, {
-        reran: performed.includes("rerun_failed_jobs"),
+    let stored = nextHistory(prior, {
+        reran,
         handed: willHandback,
         runId: event.runId,
     });
     const planned = plan.skippedReason ? [] : dedupe([...plan.actions, "label"]);
-    const handbackMax = policy?.limits?.max_handbacks_per_pr ?? config.handback.max_per_pr;
+    const handbackMax = policy?.limits?.max_handbacks_per_pr ??
+        Math.min(config.handback.max_per_pr, config.budget.max_handbacks_per_pr);
     const rerunMax = policy?.limits?.max_reruns_per_pr ?? config.budget.max_reruns_per_pr;
     const mention = mentionFor(agent.name, config.handback.mentions);
     if (willComment) {
@@ -165669,7 +165791,7 @@ async function triagePullRequest(input) {
             mention,
             handbackIndex: prior.handbacks + 1,
             handbackMax,
-            reran: performed.includes("rerun_failed_jobs"),
+            reran,
             rerunMax,
             reviewers,
             codeownersFound,
@@ -165680,6 +165802,9 @@ async function triagePullRequest(input) {
         }
         catch (error) {
             errors.push(`comment: ${publicError(error)}`);
+            if (willHandback) {
+                stored = nextHistory(prior, { reran, handed: false, runId: event.runId });
+            }
             try {
                 await options.github.createOrUpdateComment(prNumber, `${STICKY_MARKER}\n${historyMarker(stored)}\n\nbotfault recorded this attempt, and the full comment could not be posted.\n`);
             }
@@ -165731,6 +165856,9 @@ function commentPerformed(actions) {
         return "escalate";
     return "comment";
 }
+function blockedHistory() {
+    return { attempt: 0, reruns: Number.MAX_SAFE_INTEGER, handbacks: Number.MAX_SAFE_INTEGER, rerun_run_ids: [] };
+}
 function nextHistory(prior, change) {
     return {
         attempt: prior.attempt + 1,
@@ -165753,7 +165881,7 @@ function asActor(comment) {
 function asReview(review) {
     return { login: review.userLogin, type: review.userType, state: review.state, body: review.body };
 }
-async function collectFailedLogs(options, event, warn) {
+async function collectFailedLogs(options, config, event, warn) {
     if (event.kind !== "ci_failed" || !event.runId)
         return [];
     const jobs = await options.github.listJobs(event.runId);
@@ -165762,12 +165890,12 @@ async function collectFailedLogs(options, event, warn) {
     for (const job of failed) {
         try {
             const text = await options.github.downloadJobLogs(job.id);
-            lines.push(...parseJobLog(job.name, text));
+            lines.push(...capLines(parseJobLog(job.name, text), config.logs.max_chars, config.logs.context_lines));
         }
         catch (error) {
             warn(`Could not download logs for ${job.name}: ${publicError(error)}`);
             const fallback = job.steps.map((step) => `${step.name} ${step.conclusion ?? ""}`).join("\n");
-            lines.push(...parseJobLog(job.name, fallback));
+            lines.push(...capLines(parseJobLog(job.name, fallback), config.logs.max_chars, config.logs.context_lines));
         }
     }
     return lines;

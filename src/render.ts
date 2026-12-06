@@ -86,7 +86,9 @@ export function evidenceSentence(evidence: readonly Evidence[]): string {
   if (evidence.length === 0) return "Evidence: no log excerpt was captured.";
   const parts = evidence.slice(0, 3).map((item) => {
     const quoted = neutralizeMentions(item.excerpt).replace(/"/g, "'");
-    return `"${quoted}" in job ${item.job}, step ${item.step}`;
+    const job = neutralizeMentions(item.job);
+    const step = neutralizeMentions(item.step);
+    return `"${quoted}" in job ${job}, step ${step}`;
   });
   return `Evidence: ${parts.join("; ")}.`;
 }
@@ -137,7 +139,7 @@ export function renderSticky(input: {
 
 export function renderSummary(record: BotfaultRecord): string {
   const evidence = record.evidence
-    .map((item) => `- \`${item.job}\` / \`${item.step}\`: ${item.excerpt}`)
+    .map((item) => `- \`${neutralizeMentions(item.job)}\` / \`${neutralizeMentions(item.step)}\`: ${neutralizeMentions(item.excerpt)}`)
     .join("\n");
   const suggestion = record.llm_suggestion
     ? `\n\nModel suggestion (does not change the cause): ${record.llm_suggestion.cause}. ${record.llm_suggestion.explanation}`

@@ -1,8 +1,9 @@
 import { getOctokit } from "@actions/github";
-import { STICKY_MARKER } from "./people.js";
+import { isBot, STICKY_MARKER } from "./people.js";
 import type {
   CheckInfo,
   CommentInfo,
+  CommentListing,
   GitHub,
   PriorRun,
   PullRequestInfo,
@@ -55,12 +56,17 @@ export class ActionGitHub implements GitHub {
       repo: this.name,
       pull_number: number,
     });
-    const commits = await this.octokit.rest.pulls.listCommits({
-      owner: this.owner,
-      repo: this.name,
-      pull_number: number,
-      per_page: 100,
-    });
+    const commits = await this.collectPages((page) =>
+      this.octokit.rest.pulls
+        .listCommits({
+          owner: this.owner,
+          repo: this.name,
+          pull_number: number,
+          per_page: 100,
+          page,
+        })
+        .then((response) => response.data),
+    );
     const pull = response.data;
     return {
       number: pull.number,
@@ -74,47 +80,47 @@ export class ActionGitHub implements GitHub {
       baseRef: pull.base.ref,
       headRepoFullName: pull.head.repo?.full_name ?? "",
       baseRepoFullName: pull.base.repo?.full_name ?? `${this.owner}/${this.name}`,
-      commitMessages: commits.data.map((commit) => commit.commit.message),
+      commitMessages: commits.items.map((commit) => commit.commit.message),
     };
   }
 
   async listPullRequestFiles(number: number): Promise<string[]> {
-    const names: string[] = [];
-    for (let page = 1; page <= 3; page += 1) {
-      const response = await this.octokit.rest.pulls.listFiles({
-        owner: this.owner,
-        repo: this.name,
-        pull_number: number,
-        per_page: 100,
-        page,
-      });
-      names.push(...response.data.map((file) => file.filename));
-      if (response.data.length < 100) break;
-    }
-    return names;
+    const pages = await this.collectPages((page) =>
+      this.octokit.rest.pulls
+        .listFiles({
+          owner: this.owner,
+          repo: this.name,
+          pull_number: number,
+          per_page: 100,
+          page,
+        })
+        .then((response) => response.data),
+    );
+    return pages.items.map((file) => file.filename);
   }
 
-  async listIssueComments(number: number): Promise<CommentInfo[]> {
-    const comments: CommentInfo[] = [];
-    for (let page = 1; page <= 5; page += 1) {
-      const response = await this.octokit.rest.issues.listComments({
-        owner: this.owner,
-        repo: this.name,
-        issue_number: number,
-        per_page: 100,
-        page,
-      });
-      comments.push(
-        ...response.data.map((comment) => ({
-          id: comment.id,
-          userLogin: comment.user?.login ?? "",
-          userType: comment.user?.type ?? "User",
-          body: comment.body ?? "",
-        })),
-      );
-      if (response.data.length < 100) break;
-    }
-    return comments;
+  async listIssueComments(number: number): Promise<CommentListing> {
+    const pages = await this.collectPages((page) =>
+      this.octokit.rest.issues
+        .listComments({
+          owner: this.owner,
+          repo: this.name,
+          issue_number: number,
+          per_page: 100,
+          page,
+        })
+        .then((response) => response.data),
+      30,
+    );
+    return {
+      complete: pages.complete,
+      comments: pages.items.map((comment) => ({
+        id: comment.id,
+        userLogin: comment.user?.login ?? "",
+        userType: comment.user?.type ?? "User",
+        body: comment.body ?? "",
+      })),
+    };
   }
 
   async listReviews(number: number): Promise<ReviewInfo[]> {
@@ -253,8 +259,11 @@ export class ActionGitHub implements GitHub {
   }
 
   async createOrUpdateComment(number: number, body: string): Promise<void> {
-    const comments = await this.listIssueComments(number);
-    const existing = comments.find((comment) => comment.body.includes(STICKY_MARKER));
+    const listing = await this.listIssueComments(number);
+    const existing = trustedSticky(listing.comments);
+    if (!existing && !listing.complete) {
+      throw new Error("comment history is incomplete, so a new sticky comment was not created");
+    }
     if (existing) {
       await this.octokit.rest.issues.updateComment({
         owner: this.owner,
@@ -306,6 +315,25 @@ export class ActionGitHub implements GitHub {
       team_reviewers: teams,
     });
   }
+
+  private async collectPages<T>(
+    load: (page: number) => Promise<T[]>,
+    maxPages = 10,
+  ): Promise<{ items: T[]; complete: boolean }> {
+    const items: T[] = [];
+    for (let page = 1; page <= maxPages; page += 1) {
+      const batch = await load(page);
+      items.push(...batch);
+      if (batch.length < 100) return { items, complete: true };
+    }
+    return { items, complete: false };
+  }
+}
+
+function trustedSticky(comments: readonly CommentInfo[]): CommentInfo | undefined {
+  return comments.find(
+    (comment) => isBot(comment.userLogin, comment.userType) && comment.body.includes(STICKY_MARKER),
+  );
 }
 
 function statusOf(error: unknown): number | null {

@@ -36,7 +36,7 @@ export async function consultLlm(input: {
   }
   if (input.llm.provider === "openai-compatible" && (!input.llm.endpoint || !input.llm.model)) {
     input.log("openai-compatible needs llm.endpoint and llm.model. The model step was skipped.");
-    return { consulted: true, suggestion: null };
+    return { consulted: false, suggestion: null };
   }
   const prompt = buildPrompt(input.lines, input.llm.max_log_chars);
   try {

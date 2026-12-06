@@ -16,22 +16,28 @@ const INTERESTING =
 const TAIL_CHARS = 2_000_000;
 
 export function parseJobLog(job: string, raw: string): LogLine[] {
-  const source = raw.length > TAIL_CHARS ? raw.slice(raw.length - TAIL_CHARS) : raw;
+  const jobName = redactText(stripAnsi(job));
+  let source = raw;
+  let number = 0;
+  if (raw.length > TAIL_CHARS) {
+    const tailStart = raw.length - TAIL_CHARS;
+    source = raw.slice(tailStart);
+    number = raw.slice(0, tailStart).split(/\n/).length - 1;
+  }
   const rows = source.split(/\r?\n/);
   const lines: LogLine[] = [];
   let step = "log";
-  let number = 0;
   for (const row of rows) {
     number += 1;
     let text = stripAnsi(row).replace(TIMESTAMP, "");
     if (text.startsWith("##[group]")) {
-      const name = text.slice("##[group]".length).trim();
+      const name = redactText(text.slice("##[group]".length).trim());
       if (name) step = name;
       continue;
     }
     if (text.startsWith("##[endgroup]") || text.trim() === "") continue;
     text = redactText(text);
-    lines.push({ job, step, line: number, text });
+    lines.push({ job: jobName, step, line: number, text });
   }
   return lines;
 }
@@ -92,7 +98,7 @@ export function capLines(lines: readonly LogLine[], maxChars: number, contextLin
 export function mentionedTestFiles(lines: readonly LogLine[]): string[] {
   const found = new Set<string>();
   const pattern =
-    /((?:[\w.-]+\/)*[\w.-]+\.(?:test|spec)\.[A-Za-z0-9]+|(?:[\w.-]+\/)*test_[\w.-]+\.py|(?:[\w.-]+\/)*[\w.-]+_test\.go)/gi;
+    /((?:[\w.-]+\/)*[\w.-]+\.(?:test|spec)\.[A-Za-z0-9]+|(?:[\w.-]+\/)*test_[\w.-]+\.py|(?:[\w.-]+\/)*[\w.-]+_test\.py|(?:[\w.-]+\/)*[\w.-]+_test\.go)/gi;
   for (const line of lines) {
     pattern.lastIndex = 0;
     let match: RegExpExecArray | null;

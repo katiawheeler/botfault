@@ -22,6 +22,26 @@ describe("log cleanup", () => {
     expect(cleaned).toContain("[REDACTED]");
   });
 
+  it("redacts basic credentials and quoted token fields", () => {
+    const basic = "Authorization: Basic dXNlcjpwYXNz";
+    const quoted = '{"token":"ghp_abcdefghijklmnopqrstuvwxyz123456"}';
+    const cleaned = redactText(`${basic}\n${quoted}`);
+    expect(cleaned).not.toContain("dXNlcjpwYXNz");
+    expect(cleaned).not.toContain("ghp_abcdefghijklmnopqrstuvwxyz123456");
+  });
+
+  it("keeps visible text when an OSC sequence ends", () => {
+    const esc = "\u001b";
+    const text = `${esc}]8;;https://example.test${esc}\\AssertionError${esc}]8;;${esc}\\`;
+    expect(stripAnsi(text)).toBe("AssertionError");
+  });
+
+  it("redacts a token used as a log group name", () => {
+    const lines = parseJobLog("unit", "##[group]Run ghp_abcdefghijklmnopqrstuvwxyz123456\nerror: boom");
+    expect(JSON.stringify(lines)).not.toContain("ghp_");
+    expect(lines[0]?.text).toContain("boom");
+  });
+
   it("keeps a missing-secret sentence readable", () => {
     const lines = parseJobLog("setup", "Error: secret is not available to this workflow");
     expect(lines[0]?.text).toContain("secret is not available");

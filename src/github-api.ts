@@ -34,6 +34,11 @@ export interface CommentInfo {
   body: string;
 }
 
+export interface CommentListing {
+  comments: CommentInfo[];
+  complete: boolean;
+}
+
 export interface ReviewInfo {
   userLogin: string;
   userType: string;
@@ -53,7 +58,7 @@ export interface GitHub {
   getFile(path: string, ref: string): Promise<string | null>;
   getPullRequest(number: number): Promise<PullRequestInfo>;
   listPullRequestFiles(number: number): Promise<string[]>;
-  listIssueComments(number: number): Promise<CommentInfo[]>;
+  listIssueComments(number: number): Promise<CommentListing>;
   listReviews(number: number): Promise<ReviewInfo[]>;
   listReviewComments(number: number): Promise<CommentInfo[]>;
   findPullRequestForSha(sha: string): Promise<number | null>;

@@ -44,6 +44,7 @@ describe("project metadata", () => {
     expect(workflow).toContain("contents: read");
     expect(workflow).not.toContain("contents: write");
     expect(workflow).toContain("dry-run: true");
+    expect(workflow).toContain("uses: $/");
     expect(workflow).not.toContain("actions/checkout");
   });
 });

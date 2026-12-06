@@ -37,13 +37,19 @@ permissions:
   contents: read        # read config and CODEOWNERS; never push
   checks: read
 
+concurrency:
+  group: botfault-pr-${{ github.event.pull_request.number || github.event.workflow_run.pull_requests[0].number || github.run_id }}
+  cancel-in-progress: false
+
 jobs:
   triage:
     if: >-
       (github.event_name == 'workflow_run' &&
         (github.event.workflow_run.conclusion == 'failure' ||
          github.event.workflow_run.conclusion == 'timed_out')) ||
-      (github.event_name == 'pull_request' && github.event.pull_request.merged == false)
+      (github.event_name == 'pull_request' &&
+        github.event.pull_request.merged == false &&
+        github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     steps:
       - uses: katiawheeler/botfault@v0
@@ -113,7 +119,7 @@ The example file is [`.github/botfault.yml`](.github/botfault.yml). A JSON Schem
 | `handback.max_per_pr` | Default `2`. The next failure escalates |
 | `budget.max_actions_per_day` | Cap on botfault workflow runs per UTC day. Default `50` |
 | `budget.max_reruns_per_pr` | Used when a policy omits its own rerun limit. Default `1` |
-| `logs.max_chars` | Log excerpt retained for the model and unknown evidence |
+| `logs.max_chars` | Characters of failing log kept for classification and evidence. The model excerpt uses `classify.llm.max_log_chars` |
 | `scope.large_change_files` | Closed pull requests that touch at least this many files can be `scope_rejected`. Default `30` |
 
 Default policies:
@@ -199,13 +205,13 @@ History for the caps is the HTML comment `<!-- botfault:history {...} -->` insid
 ## Try it on a test repository
 
 1. Copy `.github/botfault.yml` and the workflow above into a repository you can break on purpose.
-2. Point `uses:` at a commit SHA of `katiawheeler/botfault`. This repository is private, so another repository can run the action when GitHub's private-action access allows it. Inside this repository, `uses: ./` works after the workflow file is on the default branch.
+2. Point `uses:` at a commit SHA of `katiawheeler/botfault`. This repository is private, so another repository can run the action when GitHub's private-action access allows it. Inside this repository, `uses: $/` loads the action from the commit the workflow is running, without checking out pull request code.
 3. Leave `dry-run: true`.
 4. Add a workflow named `CI` that fails on a pull request.
 5. Open a pull request from a branch such as `copilot/try-botfault`, or with an author in `detect.authors`.
 6. When CI finishes, the triage job posts one dry-run comment and uploads the `botfault-record` artifact. The job summary shows the cause and the evidence.
 
-A closed, unmerged agent pull request is labelled when the workflow includes `pull_request: [closed]`.
+A closed, unmerged agent pull request from this repository is labelled only when `dry-run` is `false`. With `dry-run: true`, the job posts a comment and does not add a label. The `pull_request` trigger skips forks, because the default token cannot write on them. A failed fork workflow is still triaged by `workflow_run`.
 
 ## Development
 

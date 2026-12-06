@@ -217,6 +217,43 @@ describe("builtin rules", () => {
     expect(hit.cause).toBe("code_bug");
   });
 
+  it("treats a gateway line after an assertion as a code bug", () => {
+    const hit = classify(
+      ruleContext({
+        event: "ci_failed",
+        lines: jobLog("unit", "AssertionError: expected status\nReceived: \"502 Bad Gateway\""),
+      }),
+      [],
+    );
+    expect(hit.cause).toBe("code_bug");
+  });
+
+  it("does not call a job flaky when another test is still failing", () => {
+    const hit = classify(
+      ruleContext({
+        event: "ci_failed",
+        lines: jobLog("unit", "FAIL src/a.test.ts\npassed on retry\nAssertionError in src/b.test.ts"),
+        changedPaths: ["src/app.ts"],
+      }),
+      [],
+    );
+    expect(hit.cause).toBe("code_bug");
+  });
+
+  it("recognizes a python test that uses the _test.py suffix", () => {
+    const hit = classify(
+      ruleContext({
+        event: "ci_failed",
+        priorSuccess: true,
+        lines: jobLog("unit", "FAILED tests/widget_test.py::test_value"),
+        changedPaths: ["tests/widget_test.py"],
+      }),
+      [],
+    );
+    expect(hit.cause).toBe("unknown");
+    expect(hit.id).toBe("guard-flake-changed-test");
+  });
+
   it("lets a custom rule match before the builtin list", () => {
     const config = parseConfig(`
 version: 1

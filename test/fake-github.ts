@@ -1,6 +1,7 @@
 import type {
   CheckInfo,
   CommentInfo,
+  CommentListing,
   GitHub,
   PriorRun,
   PullRequestInfo,
@@ -52,8 +53,8 @@ export class FakeGitHub implements GitHub {
     return this.prFiles.get(number) ?? [];
   }
 
-  async listIssueComments(number: number): Promise<CommentInfo[]> {
-    return this.comments.get(number) ?? [];
+  async listIssueComments(number: number): Promise<CommentListing> {
+    return { comments: this.comments.get(number) ?? [], complete: true };
   }
 
   async listReviews(number: number): Promise<ReviewInfo[]> {
@@ -96,7 +97,11 @@ export class FakeGitHub implements GitHub {
 
   async createOrUpdateComment(number: number, body: string): Promise<void> {
     const list = this.comments.get(number) ?? [];
-    const existing = list.find((comment) => comment.body.includes("<!-- botfault:sticky -->"));
+    const existing = list.find(
+      (comment) =>
+        (comment.userType === "Bot" || /\[bot\]$/i.test(comment.userLogin)) &&
+        comment.body.includes("<!-- botfault:sticky -->"),
+    );
     if (existing) {
       existing.body = body;
     } else {

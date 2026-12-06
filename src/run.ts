@@ -4,11 +4,11 @@ import { detectAgent } from "./detect.js";
 import { normalizeEvent } from "./event.js";
 import type { CommentInfo, GitHub, ReviewInfo } from "./github-api.js";
 import { consultLlm } from "./llm.js";
-import { parseJobLog } from "./logs.js";
+import { capLines, parseJobLog } from "./logs.js";
 import { matchCodeowners } from "./codeowners.js";
 import { historyFromComments, historyMarker } from "./history.js";
 import { planActions, selectPolicy } from "./policy.js";
-import { STICKY_MARKER } from "./people.js";
+import { isBot, STICKY_MARKER } from "./people.js";
 import { publicError } from "./redact.js";
 import { causeLabel, LABEL_COLORS, mentionFor, renderSticky, renderSummary } from "./render.js";
 import { classify, type RuleContext } from "./rules.js";
@@ -145,16 +145,17 @@ async function triagePullRequest(input: {
     return { record: null, errors: [], warnings: [] };
   }
 
-  const [changedPaths, issueComments, reviews, reviewComments] = await Promise.all([
+  const [changedPaths, commentListing, reviews, reviewComments] = await Promise.all([
     options.github.listPullRequestFiles(prNumber),
     options.github.listIssueComments(prNumber),
     options.github.listReviews(prNumber),
     options.github.listReviewComments(prNumber),
   ]);
+  const issueComments = commentListing.comments;
 
   const headSha = event.headSha ?? pr.headSha;
-  const headMoved = Boolean(event.headSha && pr.headSha && event.headSha !== pr.headSha);
-  const lines = await collectFailedLogs(options, event, input.warn);
+  let headMoved = Boolean(event.headSha && pr.headSha && event.headSha !== pr.headSha);
+  const lines = await collectFailedLogs(options, config, event, input.warn);
   const priorSuccess = await sameShaSucceeded(options, event, headSha);
   const checks = event.kind === "ci_failed" && headSha ? await safeChecks(options, headSha, input.warn) : [];
   const ctx: RuleContext = {
@@ -183,7 +184,21 @@ async function triagePullRequest(input: {
         log: input.log,
       });
 
-  const prior = historyFromComments(issueComments.map((comment) => comment.body));
+  try {
+    const fresh = await options.github.getPullRequest(prNumber);
+    if ((event.headSha && fresh.headSha !== event.headSha) || fresh.headSha !== pr.headSha) headMoved = true;
+  } catch (error) {
+    input.warn(`Could not refresh the pull request head: ${publicError(error)}`);
+  }
+
+  const trustedSticky = issueComments.some(
+    (comment) => isBot(comment.userLogin, comment.userType) && comment.body.includes(STICKY_MARKER),
+  );
+  const prior =
+    commentListing.complete || trustedSticky ? historyFromComments(issueComments) : blockedHistory();
+  if (!commentListing.complete && !trustedSticky) {
+    input.warn("Comment history was incomplete, so reruns and hand-backs were skipped.");
+  }
   const budget = await readBudget(options, config, input.now, input.warn);
   const policy = selectPolicy(config.policies, hit.cause, hit.confidence);
   const fork = pr.headRepoFullName !== pr.baseRepoFullName;
@@ -195,7 +210,7 @@ async function triagePullRequest(input: {
     headMoved,
     budgetExceeded: budget.exceeded,
     defaultMaxReruns: config.budget.max_reruns_per_pr,
-    defaultMaxHandbacks: config.handback.max_per_pr,
+    defaultMaxHandbacks: Math.min(config.handback.max_per_pr, config.budget.max_handbacks_per_pr),
   });
   if (budget.note) plan.notes.push(budget.note);
 
@@ -245,22 +260,27 @@ async function triagePullRequest(input: {
           plan.notes.push("CODEOWNERS has no owner for the changed files.");
         }
       } catch (error) {
+        reviewers = [];
         warnings.push(`reviewers: ${publicError(error)}`);
+        plan.notes.push("CODEOWNERS reviewers could not be requested.");
       }
     }
   }
 
+  const reran = performed.includes("rerun_failed_jobs");
   const willComment =
     !plan.skippedReason &&
-    (options.dryRun || plan.actions.some((action) => COMMUNICATIVE.has(action)));
+    (options.dryRun || reran || plan.actions.some((action) => COMMUNICATIVE.has(action)));
   const willHandback = willComment && !options.dryRun && plan.actions.includes("comment_with_handback");
-  const stored = nextHistory(prior, {
-    reran: performed.includes("rerun_failed_jobs"),
+  let stored = nextHistory(prior, {
+    reran,
     handed: willHandback,
     runId: event.runId,
   });
   const planned = plan.skippedReason ? [] : dedupe<ActionName>([...plan.actions, "label"]);
-  const handbackMax = policy?.limits?.max_handbacks_per_pr ?? config.handback.max_per_pr;
+  const handbackMax =
+    policy?.limits?.max_handbacks_per_pr ??
+    Math.min(config.handback.max_per_pr, config.budget.max_handbacks_per_pr);
   const rerunMax = policy?.limits?.max_reruns_per_pr ?? config.budget.max_reruns_per_pr;
   const mention = mentionFor(agent.name, config.handback.mentions);
 
@@ -277,7 +297,7 @@ async function triagePullRequest(input: {
         mention,
         handbackIndex: prior.handbacks + 1,
         handbackMax,
-        reran: performed.includes("rerun_failed_jobs"),
+        reran,
         rerunMax,
         reviewers,
         codeownersFound,
@@ -288,6 +308,9 @@ async function triagePullRequest(input: {
       performed.push(options.dryRun ? "dry_run_comment" : commentPerformed(plan.actions));
     } catch (error) {
       errors.push(`comment: ${publicError(error)}`);
+      if (willHandback) {
+        stored = nextHistory(prior, { reran, handed: false, runId: event.runId });
+      }
       try {
         await options.github.createOrUpdateComment(
           prNumber,
@@ -342,6 +365,10 @@ function commentPerformed(actions: readonly ActionName[]): string {
   return "comment";
 }
 
+function blockedHistory(): History {
+  return { attempt: 0, reruns: Number.MAX_SAFE_INTEGER, handbacks: Number.MAX_SAFE_INTEGER, rerun_run_ids: [] };
+}
+
 function nextHistory(
   prior: History,
   change: { reran: boolean; handed: boolean; runId: number | null },
@@ -374,6 +401,7 @@ function asReview(review: ReviewInfo): RuleContext["reviews"][number] {
 
 async function collectFailedLogs(
   options: RunOptions,
+  config: BotfaultConfig,
   event: ReturnType<typeof normalizeEvent>,
   warn: (message: string) => void,
 ): Promise<RuleContext["lines"]> {
@@ -384,11 +412,11 @@ async function collectFailedLogs(
   for (const job of failed) {
     try {
       const text = await options.github.downloadJobLogs(job.id);
-      lines.push(...parseJobLog(job.name, text));
+      lines.push(...capLines(parseJobLog(job.name, text), config.logs.max_chars, config.logs.context_lines));
     } catch (error) {
       warn(`Could not download logs for ${job.name}: ${publicError(error)}`);
       const fallback = job.steps.map((step) => `${step.name} ${step.conclusion ?? ""}`).join("\n");
-      lines.push(...parseJobLog(job.name, fallback));
+      lines.push(...capLines(parseJobLog(job.name, fallback), config.logs.max_chars, config.logs.context_lines));
     }
   }
   return lines;

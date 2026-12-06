@@ -70,6 +70,22 @@ describe("optional model", () => {
     expect(parseModelJson('{"cause":"explosion","explanation":"no"}', "anthropic")).toBeNull();
   });
 
+  it("does not mark the model consulted when the endpoint is missing", async () => {
+    const config = defaultConfig();
+    const result = await consultLlm({
+      mode: "rules+llm",
+      llm: { ...config.classify.llm, provider: "openai-compatible" },
+      cause: "unknown",
+      lines: [],
+      env: { BOTFAULT_LLM_KEY: "secret" },
+      fetchImpl: (() => {
+        throw new Error("should not be called");
+      }) as typeof fetch,
+      log: () => undefined,
+    });
+    expect(result).toEqual({ consulted: false, suggestion: null });
+  });
+
   it("skips the call when the key is missing", async () => {
     const config = defaultConfig();
     let called = false;

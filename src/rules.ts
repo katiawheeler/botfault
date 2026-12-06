@@ -262,6 +262,7 @@ function flakeRerunGreen(ctx: RuleContext): RuleHit | null {
   if (ctx.event !== "ci_failed") return null;
   const retry = findLine(ctx.lines, /passed on retry|retry \d+ (?:succeeded|passed)|attempt \d+ passed/i);
   if (!ctx.priorSuccess && !retry) return null;
+  if (!ctx.priorSuccess && retry && separateFailureRemains(ctx.lines, retry)) return null;
   return makeHit({
     id: "flake-rerun-green",
     cause: "flaky",
@@ -619,10 +620,34 @@ function makeHit(input: {
 }
 
 function findNonAssertion(lines: readonly LogLine[], pattern: RegExp): LogLine | null {
+  let assertionWindow = 0;
   for (const line of lines) {
-    if (pattern.test(line.text) && !isAssertionText(line.text)) return line;
+    if (isAssertionText(line.text)) {
+      assertionWindow = 6;
+      continue;
+    }
+    if (assertionWindow > 0) {
+      assertionWindow -= 1;
+      continue;
+    }
+    pattern.lastIndex = 0;
+    if (pattern.test(line.text)) return line;
   }
   return null;
+}
+
+function separateFailureRemains(lines: readonly LogLine[], retry: LogLine): boolean {
+  const failing = new Set<string>();
+  for (const line of lines) {
+    if (!isAssertionText(line.text) && !/\bFAIL(?:ED)?\b/.test(line.text)) continue;
+    for (const file of mentionedTestFiles([line])) failing.add(file);
+  }
+  const recovered = new Set(mentionedTestFiles([retry]));
+  if (recovered.size === 0) return failing.size > 1;
+  for (const file of failing) {
+    if (!recovered.has(file)) return true;
+  }
+  return false;
 }
 
 function isAssertionText(text: string): boolean {

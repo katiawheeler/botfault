@@ -64,7 +64,21 @@
             "properties": {
               "id": { "type": "string" },
               "match": { "type": "string" },
-              "cause": { "type": "string" },
+              "cause": {
+                "enum": [
+                  "flaky",
+                  "infra",
+                  "setup",
+                  "missing_context",
+                  "dependency",
+                  "code_bug",
+                  "scope_rejected",
+                  "review_rejected",
+                  "duplicate",
+                  "abandoned",
+                  "unknown"
+                ]
+              },
               "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
               "subcause": { "type": "string" }
             }
@@ -72,7 +86,71 @@
         }
       }
     },
-    "policies": { "type": "array" },
+    "policies": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "when": {
+            "type": "object",
+            "properties": {
+              "cause": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "flaky",
+                      "infra",
+                      "setup",
+                      "missing_context",
+                      "dependency",
+                      "code_bug",
+                      "scope_rejected",
+                      "review_rejected",
+                      "duplicate",
+                      "abandoned",
+                      "unknown"
+                    ]
+                  },
+                  {
+                    "type": "array",
+                    "items": {
+                      "enum": [
+                        "flaky",
+                        "infra",
+                        "setup",
+                        "missing_context",
+                        "dependency",
+                        "code_bug",
+                        "scope_rejected",
+                        "review_rejected",
+                        "duplicate",
+                        "abandoned",
+                        "unknown"
+                      ]
+                    },
+                    "minItems": 1
+                  }
+                ]
+              }
+            }
+          },
+          "do": {
+            "type": "array",
+            "items": {
+              "enum": [
+                "rerun_failed_jobs",
+                "comment",
+                "comment_with_handback",
+                "label",
+                "escalate",
+                "summary_only"
+              ]
+            },
+            "minItems": 1
+          }
+        }
+      }
+    },
     "escalate": { "type": "object" },
     "labels": { "type": "object" },
     "handback": { "type": "object" },

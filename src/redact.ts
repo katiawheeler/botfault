@@ -10,16 +10,58 @@ const SECRET_PATTERNS: readonly RegExp[] = [
   /xox[baprs]-[A-Za-z0-9-]{10,}/g,
   /AKIA[0-9A-Z]{16}/g,
   /npm_[A-Za-z0-9]{20,}/g,
-  /Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi,
-  /(api[_-]?key|token|secret|password|authorization)\s*[=:]\s*["']?[^\s"']+/gi,
+  /(?:authorization\s*:\s*)\S+(?:\s+\S+)*/gi,
+  /Bearer\s+\S+/gi,
+  /(["'])?(api[_-]?key|token|secret|password|authorization)\1\s*[:=]\s*["'][^"'\n]*["']/gi,
+  /(api[_-]?key|token|secret|password|authorization)\s*[:=]\s*\S+/gi,
 ];
 
 const ESC = String.fromCharCode(0x1b);
 const BEL = String.fromCharCode(0x07);
-const ANSI = new RegExp(`${ESC}(?:\\[[0-9;]*[A-Za-z]|\\][^${BEL}]*(?:${BEL}|${ESC}\\\\))`, "g");
 
 export function stripAnsi(input: string): string {
-  return input.replace(ANSI, "");
+  const kept: string[] = [];
+  for (let index = 0; index < input.length; index += 1) {
+    if (input[index] !== ESC) {
+      kept.push(input[index] ?? "");
+      continue;
+    }
+    const next = input[index + 1];
+    if (next === "[") {
+      const end = csiEnd(input, index + 2);
+      if (end > index) {
+        index = end;
+        continue;
+      }
+    } else if (next === "]") {
+      const end = oscEnd(input, index + 2);
+      if (end > index) {
+        index = end;
+        continue;
+      }
+    }
+    kept.push(ESC);
+  }
+  return kept.join("");
+}
+
+function csiEnd(input: string, start: number): number {
+  const limit = Math.min(input.length, start + 32);
+  for (let index = start; index < limit; index += 1) {
+    const code = input.charCodeAt(index);
+    if (code >= 0x40 && code <= 0x7e) return index;
+  }
+  return -1;
+}
+
+function oscEnd(input: string, start: number): number {
+  for (let index = start; index < input.length; index += 1) {
+    const code = input.charCodeAt(index);
+    if (code === BEL.charCodeAt(0)) return index;
+    if (code === 0x1b && input[index + 1] === "\\") return index + 1;
+    if (code === 0x0a || code === 0x0d) return -1;
+  }
+  return -1;
 }
 
 export function redactText(input: string): string {
