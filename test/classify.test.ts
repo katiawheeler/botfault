@@ -279,20 +279,36 @@ describe("builtin rules", () => {
     expect(hit.cause).toBe("code_bug");
   });
 
-  it("accepts a flake when an absolute retry path matches the relative failure", () => {
+  it.each([
+    ["src/a.test.ts", "/home/runner/work/repo/src/a.test.ts"],
+    ["/home/runner/work/repo/src/a.test.ts", "src/a.test.ts"],
+    [String.raw`C:\work\repo\src\a.test.ts`, "src/a.test.ts"],
+  ])("accepts a flake when failure %s matches retry %s", (failed, retried) => {
     const hit = classify(
       ruleContext({
         event: "ci_failed",
-        lines: jobLog(
-          "unit",
-          "FAIL src/a.test.ts\n/home/runner/work/repo/src/a.test.ts passed on retry",
-        ),
+        lines: jobLog("unit", `FAIL ${failed}\n${retried} passed on retry`),
         changedPaths: ["src/app.ts"],
       }),
       [],
     );
     expect(hit.cause).toBe("flaky");
     expect(hit.id).toBe("flake-rerun-green");
+  });
+
+  it.each([
+    ["src/a.test.ts", "a.test.ts"],
+    ["src/a.test.ts\nFAIL a.test.ts", "/home/runner/work/repo/src/a.test.ts"],
+    [String.raw`C:\work\repo\src\a.test.ts`, String.raw`D:\work\repo\src\a.test.ts`],
+  ])("keeps a failure unresolved when %s does not identify the same files as retry %s", (failed, retried) => {
+    const hit = classify(
+      ruleContext({
+        event: "ci_failed",
+        lines: jobLog("unit", `FAIL ${failed}\n${retried} passed on retry`),
+      }),
+      [],
+    );
+    expect(hit.id).toBe("code-assertion");
   });
 
   it("keeps an unrelated failure unresolved when another file is retried by absolute path", () => {

@@ -119,7 +119,8 @@ export function mentionedTestFiles(lines: readonly LogLine[]): string[] {
   return [...found];
 }
 
-function collectTestFiles(text: string, found: Set<string>): void {
+function collectTestFiles(raw: string, found: Set<string>): void {
+  const text = raw.replaceAll("\\", "/");
   let index = 0;
   while (index < text.length) {
     if (!isPathChar(text[index] ?? "")) {
@@ -127,6 +128,7 @@ function collectTestFiles(text: string, found: Set<string>): void {
       continue;
     }
     const runStart = index;
+    if (/^[a-z]:\//i.test(text.slice(index, index + 3))) index += 2;
     while (index < text.length && isPathChar(text[index] ?? "")) index += 1;
     const run = text.slice(runStart, index);
     scanRun(run, run.toLowerCase(), found);

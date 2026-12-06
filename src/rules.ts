@@ -663,15 +663,30 @@ function separateFailureRemains(lines: readonly LogLine[]): boolean {
       continue;
     }
     for (const file of files) {
-      for (const openFile of [...open]) {
-        if (changedTouchesTests([openFile], [file])) open.delete(openFile);
-      }
+      if (open.delete(file)) continue;
+      const match = uniqueRetryAlias(file, open);
+      if (match !== undefined) open.delete(match);
     }
   }
   for (const open of unresolved.values()) {
     if (open.size > 0) return true;
   }
   return false;
+}
+
+function uniqueRetryAlias(file: string, open: ReadonlySet<string>): string | undefined {
+  const absolute = /^(?:[a-z]:)?\//i;
+  const fileIsAbsolute = absolute.test(file);
+  let match: string | undefined;
+  for (const candidate of open) {
+    if (absolute.test(candidate) === fileIsAbsolute) continue;
+    const absolutePath = fileIsAbsolute ? file : candidate;
+    const relativePath = fileIsAbsolute ? candidate : file;
+    if (!absolutePath.endsWith(`/${relativePath}`)) continue;
+    if (match !== undefined) return undefined;
+    match = candidate;
+  }
+  return match;
 }
 
 function isFailureLine(text: string): boolean {

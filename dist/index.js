@@ -163976,7 +163976,8 @@ function mentionedTestFiles(lines) {
         collectTestFiles(line.text, found);
     return [...found];
 }
-function collectTestFiles(text, found) {
+function collectTestFiles(raw, found) {
+    const text = raw.replaceAll("\\", "/");
     let index = 0;
     while (index < text.length) {
         if (!isPathChar(text[index] ?? "")) {
@@ -163984,6 +163985,8 @@ function collectTestFiles(text, found) {
             continue;
         }
         const runStart = index;
+        if (/^[a-z]:\//i.test(text.slice(index, index + 3)))
+            index += 2;
         while (index < text.length && isPathChar(text[index] ?? ""))
             index += 1;
         const run = text.slice(runStart, index);
@@ -164652,10 +164655,11 @@ function separateFailureRemains(lines) {
             continue;
         }
         for (const file of files) {
-            for (const openFile of [...open]) {
-                if (changedTouchesTests([openFile], [file]))
-                    open.delete(openFile);
-            }
+            if (open.delete(file))
+                continue;
+            const match = uniqueRetryAlias(file, open);
+            if (match !== undefined)
+                open.delete(match);
         }
     }
     for (const open of unresolved.values()) {
@@ -164663,6 +164667,23 @@ function separateFailureRemains(lines) {
             return true;
     }
     return false;
+}
+function uniqueRetryAlias(file, open) {
+    const absolute = /^(?:[a-z]:)?\//i;
+    const fileIsAbsolute = absolute.test(file);
+    let match;
+    for (const candidate of open) {
+        if (absolute.test(candidate) === fileIsAbsolute)
+            continue;
+        const absolutePath = fileIsAbsolute ? file : candidate;
+        const relativePath = fileIsAbsolute ? candidate : file;
+        if (!absolutePath.endsWith(`/${relativePath}`))
+            continue;
+        if (match !== undefined)
+            return undefined;
+        match = candidate;
+    }
+    return match;
 }
 function isFailureLine(text) {
     return isAssertionText(text) || /\bFAIL(?:ED)?\b/.test(text);

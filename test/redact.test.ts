@@ -91,6 +91,9 @@ describe("log cleanup", () => {
     expect(names("FAIL /home/runner/work/repo/src/auth.test.ts")).toEqual([
       "/home/runner/work/repo/src/auth.test.ts",
     ]);
+    expect(names(String.raw`FAIL C:\work\repo\src\auth.test.ts`)).toEqual([
+      "C:/work/repo/src/auth.test.ts",
+    ]);
     expect(names("see https://example.com/a.test.ts")).toEqual([]);
     expect(names("FAILED test_widget.py::test_value")).toEqual(["test_widget.py"]);
     expect(names("FAILED tests/test_a.py (helper.py:9)")).toEqual(["tests/test_a.py"]);
