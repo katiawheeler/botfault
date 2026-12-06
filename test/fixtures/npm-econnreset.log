@@ -1,0 +1,3 @@
+2026-12-06T15:33:58.0000000Z ##[group]Run npm ci
+2026-12-06T15:33:59.0000000Z npm ERR! network request to https://registry.npmjs.org/left-pad failed, reason: ECONNRESET
+2026-12-06T15:33:59.1000000Z ##[endgroup]

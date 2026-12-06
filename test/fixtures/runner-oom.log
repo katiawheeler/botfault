@@ -1,0 +1,3 @@
+2026-12-06T15:33:58.0000000Z ##[group]Run tests
+2026-12-06T15:34:10.0000000Z FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory
+2026-12-06T15:34:10.1000000Z ##[endgroup]

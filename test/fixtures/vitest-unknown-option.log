@@ -1,0 +1,4 @@
+2026-12-06T15:33:58.0000000Z ##[group]Run tests
+2026-12-06T15:33:58.1000000Z npm test -- --runInBand
+2026-12-06T15:34:00.0000000Z error: Unknown option --runInBand (vitest)
+2026-12-06T15:34:00.1000000Z ##[endgroup]

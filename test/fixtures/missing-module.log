@@ -1,0 +1,3 @@
+2026-12-06T15:33:58.0000000Z ##[group]Run tsc
+2026-12-06T15:34:00.0000000Z src/app.ts(4,21): error TS2307: Cannot find module 'left-pad' or its corresponding type declarations.
+2026-12-06T15:34:00.1000000Z ##[endgroup]

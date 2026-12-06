@@ -1,9 +1,13 @@
 import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { parseJobLog, type LogLine } from "../src/logs.js";
 import type { RuleContext } from "../src/rules.js";
 
+const fixturesDir = join(dirname(fileURLToPath(import.meta.url)), "fixtures");
+
 export function fixture(name: string): string {
-  return readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8");
+  return readFileSync(join(fixturesDir, name), "utf8");
 }
 
 export function jobLog(job: string, text: string): LogLine[] {

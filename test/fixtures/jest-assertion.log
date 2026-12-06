@@ -1,0 +1,4 @@
+2026-12-06T15:33:58.0000000Z ##[group]Run tests
+2026-12-06T15:34:00.0000000Z FAIL src/auth.test.ts
+2026-12-06T15:34:00.1000000Z AssertionError: Expected 200 received 500
+2026-12-06T15:34:00.2000000Z ##[endgroup]
