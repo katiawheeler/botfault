@@ -120,7 +120,6 @@ export function mentionedTestFiles(lines: readonly LogLine[]): string[] {
 }
 
 function collectTestFiles(text: string, found: Set<string>): void {
-  const folded = text.toLowerCase();
   let index = 0;
   while (index < text.length) {
     if (!isPathChar(text[index] ?? "")) {
@@ -129,67 +128,57 @@ function collectTestFiles(text: string, found: Set<string>): void {
     }
     const runStart = index;
     while (index < text.length && isPathChar(text[index] ?? "")) index += 1;
-    scanRun(text, folded, runStart, index, found);
+    const run = text.slice(runStart, index);
+    scanRun(run, run.toLowerCase(), found);
   }
 }
 
-function scanRun(text: string, folded: string, runStart: number, runEnd: number, found: Set<string>): void {
-  scanMarker(text, folded, runStart, runEnd, ".test.", true, found);
-  scanMarker(text, folded, runStart, runEnd, ".spec.", true, found);
-  scanMarker(text, folded, runStart, runEnd, "_test.py", false, found);
-  scanMarker(text, folded, runStart, runEnd, "_test.go", false, found);
-  scanPytest(text, folded, runStart, runEnd, found);
+function scanRun(text: string, folded: string, found: Set<string>): void {
+  scanMarker(text, folded, ".test.", true, found);
+  scanMarker(text, folded, ".spec.", true, found);
+  scanMarker(text, folded, "_test.py", false, found);
+  scanMarker(text, folded, "_test.go", false, found);
+  scanPytest(text, folded, found);
 }
 
-function scanMarker(
-  text: string,
-  folded: string,
-  runStart: number,
-  runEnd: number,
-  marker: string,
-  extension: boolean,
-  found: Set<string>,
-): void {
-  let from = runStart;
-  let segmentStart = runStart;
+function scanMarker(text: string, folded: string, marker: string, extension: boolean, found: Set<string>): void {
+  let from = 0;
   let lastEnd = -1;
-  while (from < runEnd) {
+  let slash = text.indexOf("/");
+  while (from < text.length) {
     const at = folded.indexOf(marker, from);
-    if (at < 0 || at >= runEnd) break;
+    if (at < 0) break;
     const markerEnd = at + marker.length;
-    if (markerEnd > runEnd) break;
-    let slash = text.indexOf("/", segmentStart);
     while (slash >= 0 && slash < at) {
-      if (lastEnd > runStart) addPath(text, runStart, lastEnd, found);
+      if (lastEnd > 0) addPath(text, 0, lastEnd, found);
       lastEnd = -1;
-      segmentStart = slash + 1;
-      slash = text.indexOf("/", segmentStart);
+      slash = text.indexOf("/", slash + 1);
     }
     from = markerEnd;
-    if (at === runStart || !isNameChar(text[at - 1] ?? "")) continue;
+    if (at === 0 || !isNameChar(text[at - 1] ?? "")) continue;
     let end = markerEnd;
     if (extension) {
-      while (end < runEnd && isAlnum(text[end] ?? "")) end += 1;
+      while (end < text.length && isAlnum(text[end] ?? "")) end += 1;
       if (end === markerEnd) continue;
     }
     lastEnd = end;
   }
-  if (lastEnd > runStart) addPath(text, runStart, lastEnd, found);
+  if (lastEnd > 0) addPath(text, 0, lastEnd, found);
 }
 
-function scanPytest(text: string, folded: string, runStart: number, runEnd: number, found: Set<string>): void {
-  let from = runStart;
-  while (from < runEnd) {
+function scanPytest(text: string, folded: string, found: Set<string>): void {
+  let from = 0;
+  while (from < text.length) {
     const at = folded.indexOf("test_", from);
-    if (at < 0 || at >= runEnd || at + 5 > runEnd) return;
+    if (at < 0 || at + 5 > text.length) return;
     from = at + 5;
-    if (at > runStart && isNameChar(text[at - 1] ?? "")) continue;
+    if (at > 0 && isNameChar(text[at - 1] ?? "")) continue;
     let nameEnd = at;
-    while (nameEnd < runEnd && isNameChar(text[nameEnd] ?? "")) nameEnd += 1;
+    while (nameEnd < text.length && isNameChar(text[nameEnd] ?? "")) nameEnd += 1;
     from = nameEnd;
     const rel = folded.slice(at, nameEnd).lastIndexOf(".py");
     if (rel < 5) continue;
-    addPath(text, runStart, at + rel + 3, found);
+    addPath(text, 0, at + rel + 3, found);
   }
 }
 

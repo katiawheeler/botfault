@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { changedTouchesTests, mentionedTestFiles, parseJobLog } from "../src/logs.js";
+import { capLines, changedTouchesTests, mentionedTestFiles, parseJobLog } from "../src/logs.js";
 import { redactText, stripAnsi } from "../src/redact.js";
 
 describe("log cleanup", () => {
@@ -116,6 +116,16 @@ describe("log cleanup", () => {
     const pyNames = mentionedTestFiles([{ job: "unit", step: "log", line: 1, text: pytest }]);
     expect(Date.now() - startedPy).toBeLessThan(1000);
     expect(pyNames).toEqual([pytest]);
+  });
+
+  it("scans many short marker-free runs before the excerpt is capped", () => {
+    const parsed = parseJobLog("unit", `${"a ".repeat(100_000)}\nerror: boom`);
+    const started = Date.now();
+    const names = mentionedTestFiles(parsed);
+    expect(Date.now() - started).toBeLessThan(1000);
+    const excerpt = capLines(parsed, 4_000, 2);
+    expect(names).toEqual([]);
+    expect(excerpt.some((line) => line.text.includes("boom"))).toBe(true);
   });
 
   it("keeps a missing-secret sentence readable", () => {
